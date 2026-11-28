@@ -26,6 +26,15 @@ A small web app for the four Stack House families (Mohammed, Salem, Ayman, Sabee
 - Families: name, colour, and usual number of people (the starting number when adding a dish).
 - Settings: kitchen timezone, lunch/dinner times (or switch a meal off), **working hours for each day of the week**, lock time, reminder times, how far ahead families can plan, closed days/holidays, whether *Order now* is limited to working hours.
 
+## Warehouse
+
+After logging in, the start page offers **Kitchen** and **Warehouse** (and **Admin** for admins).
+
+- **My stores** — each family creates its own stores (Pantry, Freezer, Store room…) with stock: quantity and unit, an optional low-stock level, expiry date, photo and barcode. Quick −/+ buttons for everyday use; every change is kept in the item's history. Family stores are visible **only to members of that family** (not even to admins of other families).
+- **Main warehouse** — one shared store everyone can see. Families tap **Request** on what they need and send it to one of their stores.
+- **Requests** — warehouse managers (admins, plus anyone given **Warehouse manager** in Admin → People) approve a request (optionally sending less) or decline it. Approving moves the stock from the main warehouse into the family's store automatically; both sides are notified.
+- **Scan** — take a photo of a barcode; the server reads it (works on every phone) and looks the product up in Open Food Facts / Open Products Facts / Open Beauty Facts / UPCitemdb (free). Products a family names themselves are remembered for the next scan.
+
 ## Run it on this computer (Windows)
 
 You need Python 3.10 or newer.

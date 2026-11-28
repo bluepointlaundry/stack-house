@@ -13,6 +13,10 @@ from flask import Flask, abort, redirect, request, send_from_directory
 
 from . import db, notify, settings
 from .api import bp as api_bp
+from .warehouse import bp as warehouse_bp
+
+# /api/warehouse shares the API's login, JSON-only and error handling (registered once per process)
+api_bp.register_blueprint(warehouse_bp)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PUBLIC = os.path.join(ROOT, "public")  # page, styles, scripts, icons (Vercel serves these from its CDN)

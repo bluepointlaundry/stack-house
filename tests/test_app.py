@@ -345,6 +345,137 @@ class StackHouseTest(unittest.TestCase):
         soups = next(c for c in r.json["categories"] if c["name"] == "Soups")
         self.assertEqual(self.admin.delete(f"/api/categories/{soups['id']}", json={}).status_code, 409)  # has dishes
 
+    # ---------- warehouse ----------
+    def wh(self, client, method, path, **json):
+        r = getattr(client, method)(f"/api/warehouse{path}", json=json if method != "get" else None)
+        return r
+
+    def test_family_stores_are_private(self):
+        r = self.wh(self.salem, "post", "/stores", name="Pantry", icon="🗄️")
+        self.assertEqual(r.status_code, 200, r.json)
+        sid = r.json["id"]
+        self.assertEqual(self.wh(self.salem, "post", "/stores", name="pantry").status_code, 409)
+        self.assertEqual(self.wh(self.salem, "get", f"/stores/{sid}").status_code, 200)
+        for other in (self.ayman, self.admin, self.chef):  # other families, even admins, can't see it
+            self.assertEqual(self.wh(other, "get", f"/stores/{sid}").status_code, 404)
+            self.assertEqual(self.wh(other, "post", f"/stores/{sid}/items", name="x", quantity=1).status_code, 404)
+        self.assertEqual([s["name"] for s in self.wh(self.salem, "get", "/overview").json["stores"]], ["Pantry"])
+        self.assertEqual(self.wh(self.ayman, "get", "/overview").json["stores"], [])
+        self.assertEqual(self.wh(self.chef, "post", "/stores", name="Chef store").status_code, 400)  # no family
+
+    def test_stock_items_adjust_and_history(self):
+        sid = self.wh(self.salem, "post", "/stores", name="Fridge").json["id"]
+        r = self.wh(self.salem, "post", f"/stores/{sid}/items", name="Milk", unit="L", quantity="2", minQuantity=1,
+                    expiry="2026-11-18", barcode="6281007031219")
+        self.assertEqual(r.status_code, 200, r.json)
+        item = r.json
+        self.assertEqual(self.wh(self.salem, "post", f"/stores/{sid}/items", name="x", unit="bucket").status_code, 400)
+        r = self.wh(self.salem, "post", f"/items/{item['id']}/adjust", delta=-1.5)
+        self.assertEqual((r.json["quantity"], r.json["low"]), (0.5, True))
+        self.assertEqual(self.wh(self.salem, "post", f"/items/{item['id']}/adjust", delta=-5).json["quantity"], 0)
+        self.wh(self.salem, "put", f"/items/{item['id']}", quantity=3)
+        moves = self.wh(self.salem, "get", f"/items/{item['id']}/history").json["moves"]
+        self.assertEqual([m["reason"] for m in moves], ["counted", "used", "used", "added"])
+        self.assertEqual(self.wh(self.ayman, "get", f"/items/{item['id']}/history").status_code, 404)
+        over = self.wh(self.salem, "get", "/overview").json["stores"][0]
+        self.assertEqual((over["itemCount"], over["expiringCount"]), (1, 1))
+        # the family named this barcode: the app now recognises it for everyone
+        self.assertEqual(self.salem.get("/api/warehouse/lookup?barcode=6281007031219").json["product"]["name"], "Milk")
+
+    def test_main_warehouse_permissions(self):
+        main = self.wh(self.salem, "get", "/overview").json["main"]
+        self.assertEqual(self.wh(self.salem, "get", f"/stores/{main['id']}").status_code, 200)  # everyone can look
+        self.assertEqual(self.wh(self.salem, "post", f"/stores/{main['id']}/items", name="Rice", quantity=5).status_code, 403)
+        self.assertEqual(self.wh(self.admin, "post", f"/stores/{main['id']}/items", name="Rice", quantity=5).status_code, 200)
+        self.assertEqual(self.wh(self.admin, "delete", f"/stores/{main['id']}").status_code, 400)
+        chef = next(u for u in self.admin.get("/api/admin/users").json["users"] if u["username"] == "chef")
+        self.admin.put(f"/api/admin/users/{chef['id']}", json={"warehouseManager": True})
+        self.assertEqual(self.wh(self.chef, "post", f"/stores/{main['id']}/items", name="Oil", quantity=2).status_code, 200)
+
+    def test_transfer_request_flow(self):
+        main = self.wh(self.admin, "get", "/overview").json["main"]
+        rice = self.wh(self.admin, "post", f"/stores/{main['id']}/items", name="Basmati rice", unit="kg", quantity=10,
+                       barcode="6281007031219").json
+        oil = self.wh(self.admin, "post", f"/stores/{main['id']}/items", name="Oil", unit="bottle", quantity=2).json
+        pantry = self.wh(self.salem, "post", "/stores", name="Pantry").json
+        bad = self.wh(self.salem, "post", "/requests", toStoreId=pantry["id"], lines=[{"itemId": rice["id"], "quantity": 11}])
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.wh(self.ayman, "post", "/requests", toStoreId=pantry["id"],
+                                 lines=[{"itemId": rice["id"], "quantity": 1}]).status_code, 404)  # not their store
+        r = self.wh(self.salem, "post", "/requests", toStoreId=pantry["id"], notes="for the weekend",
+                    lines=[{"itemId": rice["id"], "quantity": 3}, {"itemId": oil["id"], "quantity": 1}])
+        self.assertEqual(r.status_code, 200, r.json)
+        req = r.json
+        self.assertIn("Salem family asks for 2 items", self.notes(self.admin)[0]["title"])
+        self.assertEqual(self.wh(self.salem, "post", f"/requests/{req['id']}/approve").status_code, 403)
+        self.assertEqual(self.wh(self.ayman, "post", f"/requests/{req['id']}/cancel").status_code, 404)
+        lines = {ln["name"]: ln["id"] for ln in req["lines"]}
+        r = self.wh(self.admin, "post", f"/requests/{req['id']}/approve", note="enjoy",
+                    lines=[{"id": lines["Basmati rice"], "sent": 2}, {"id": lines["Oil"], "sent": 0}])
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual(self.wh(self.admin, "post", f"/requests/{req['id']}/approve").status_code, 409)  # only once
+        main_items = {i["name"]: i["quantity"] for i in self.wh(self.salem, "get", f"/stores/{main['id']}").json["items"]}
+        self.assertEqual(main_items, {"Basmati rice": 8, "Oil": 2})
+        got = self.wh(self.salem, "get", f"/stores/{pantry['id']}").json["items"]
+        self.assertEqual([(i["name"], i["quantity"], i["barcode"]) for i in got], [("Basmati rice", 2, "6281007031219")])
+        self.assertIn("approved", self.notes(self.salem)[0]["title"])
+        # a second delivery of the same product adds to the same pantry item
+        req2 = self.wh(self.salem, "post", "/requests", toStoreId=pantry["id"], lines=[{"itemId": rice["id"], "quantity": 1}]).json
+        self.wh(self.admin, "post", f"/requests/{req2['id']}/approve")
+        got = self.wh(self.salem, "get", f"/stores/{pantry['id']}").json["items"]
+        self.assertEqual([(i["name"], i["quantity"]) for i in got], [("Basmati rice", 3)])
+        # decline and cancel
+        req3 = self.wh(self.salem, "post", "/requests", toStoreId=pantry["id"], lines=[{"itemId": oil["id"], "quantity": 1}]).json
+        self.assertEqual(self.wh(self.admin, "post", f"/requests/{req3['id']}/reject", note="saving it").json["status"], "rejected")
+        self.assertIn("declined", self.notes(self.salem)[0]["title"])
+        req4 = self.wh(self.salem, "post", "/requests", toStoreId=pantry["id"], lines=[{"itemId": oil["id"], "quantity": 1}]).json
+        self.assertEqual(self.wh(self.salem, "post", f"/requests/{req4['id']}/cancel").json["status"], "cancelled")
+        listing = self.wh(self.salem, "get", "/requests").json
+        self.assertEqual(len(listing["mine"]), 4)
+        self.assertEqual(listing["waiting"], [])  # only managers see the approval queue
+        self.assertEqual(len(self.wh(self.ayman, "get", "/requests").json["mine"]), 0)
+
+    def test_scan_barcode_photo(self):
+        import base64
+        import io
+
+        import zxingcpp
+        from PIL import Image, ImageFilter
+
+        from app import barcode as bc
+        code = "6281007031219"
+        img = Image.fromarray(zxingcpp.create_barcode(code, zxingcpp.BarcodeFormat.EAN13).to_image(scale=4))
+        photo = Image.new("L", (1200, 900), 210)
+        photo.paste(img.convert("L"), (250, 300))
+        photo = photo.rotate(6, fillcolor=190).filter(ImageFilter.GaussianBlur(1))
+        buf = io.BytesIO()
+        photo.convert("RGB").save(buf, "JPEG", quality=80)
+        data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+        calls = []
+        original = bc._get_json
+
+        def fake(url):
+            calls.append(url)
+            if "openfoodfacts" in url:
+                return {"status": 1, "product": {"product_name": "Laban Up", "brands": "Almarai, X", "quantity": "180 ml"}}
+            return None
+        bc._get_json = fake
+        try:
+            r = self.wh(self.salem, "post", "/scan", image=data_url)
+            self.assertEqual(r.status_code, 200, r.json)
+            self.assertEqual((r.json["barcode"], r.json["format"]), (code, "EAN-13"))
+            self.assertEqual((r.json["product"]["name"], r.json["product"]["brand"], r.json["product"]["size"]),
+                             ("Laban Up", "Almarai", "180 ml"))
+            self.wh(self.salem, "post", "/scan", image=data_url)
+            self.assertEqual(len(calls), 1)  # second scan is answered from what we already know
+        finally:
+            bc._get_json = original
+        blank = io.BytesIO()
+        Image.new("RGB", (400, 300), "white").save(blank, "JPEG")
+        r = self.wh(self.salem, "post", "/scan", image="data:image/jpeg;base64," + base64.b64encode(blank.getvalue()).decode())
+        self.assertEqual(r.status_code, 422)
+
     def test_password_change_signs_out_other_sessions(self):
         other = self.login("salem")
         r = self.salem.post("/api/me/password", json={"current": "secret1", "new": "newpass1"})

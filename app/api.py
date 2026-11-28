@@ -56,6 +56,7 @@ def user_json(u):
     return {
         "id": u["id"], "username": u["username"], "name": u["name"], "role": u["role"],
         "isAdmin": bool(u["is_admin"]), "houseId": u["house_id"], "kitchenAlerts": bool(u["kitchen_alerts"]),
+        "warehouseManager": bool(u["warehouse_manager"]),
         "active": bool(u["active"]), "createdAt": u["created_at"], "lastLoginAt": u["last_login_at"],
     }
 
@@ -198,6 +199,7 @@ def poll():
                           "ORDER BY id DESC LIMIT 1", (current_user()["id"],)).fetchone()
     return jsonify(unread=unread, version=orders.get_version(conn), kitchen=rules.kitchen_status(cfg),
                    menuVersion=settings.get_value(conn, "menu_version") or "0",
+                   warehouseVersion=settings.get_value(conn, "warehouse_version") or "0",
                    today=rules.today(cfg).isoformat(), latest=dict(latest) if latest else None)
 
 
@@ -652,7 +654,8 @@ def _user_fields(conn, data, existing=None):
     is_admin = bool(pick("isAdmin", "is_admin", False))
     alerts = bool(pick("kitchenAlerts", "kitchen_alerts", role == "chef"))
     active = bool(pick("active", "active", True))
-    return name, role, house_id, is_admin, alerts, active
+    wh = bool(pick("warehouseManager", "warehouse_manager", False))
+    return name, role, house_id, is_admin, alerts, active, wh
 
 
 @bp.post("/admin/users")
@@ -662,14 +665,14 @@ def admin_create_user():
     data = body()
     username = clean_username(data.get("username"))
     check_new_password(data.get("password"))
-    name, role, house_id, is_admin, alerts, active = _user_fields(conn, data)
+    name, role, house_id, is_admin, alerts, active, wh = _user_fields(conn, data)
     if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
         raise ApiError(409, "That username is taken.")
     uid = conn.execute(
         "INSERT INTO users (username, name, password_hash, role, is_admin, house_id, kitchen_alerts, active, "
-        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "warehouse_manager, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         (username, name, hash_password(data["password"]), role, int(is_admin), house_id, int(alerts),
-         int(active), clock.iso_now())).fetchone()["id"]
+         int(active), int(wh), clock.iso_now())).fetchone()["id"]
     return jsonify(user_json(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()))
 
 
@@ -682,7 +685,7 @@ def admin_update_user(user_id):
     if not existing:
         raise ApiError(404, "User not found.")
     data = body()
-    name, role, house_id, is_admin, alerts, active = _user_fields(conn, data, existing)
+    name, role, house_id, is_admin, alerts, active, wh = _user_fields(conn, data, existing)
     username = clean_username(data["username"]) if "username" in data else existing["username"]
     if conn.execute("SELECT 1 FROM users WHERE username = ? AND id != ?", (username, user_id)).fetchone():
         raise ApiError(409, "That username is taken.")
@@ -697,8 +700,8 @@ def admin_update_user(user_id):
         bump_session = True
     conn.execute(
         "UPDATE users SET username = ?, name = ?, role = ?, house_id = ?, is_admin = ?, kitchen_alerts = ?, "
-        "active = ?, session_version = session_version + ? WHERE id = ?",
-        (username, name, role, house_id, int(is_admin), int(alerts), int(active), 1 if bump_session else 0,
+        "active = ?, warehouse_manager = ?, session_version = session_version + ? WHERE id = ?",
+        (username, name, role, house_id, int(is_admin), int(alerts), int(active), int(wh), 1 if bump_session else 0,
          user_id))
     if user_id == me["id"]:
         login_user(conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone())
@@ -807,7 +810,8 @@ def admin_backup():
 
     conn = get_db()
     tables = ["houses", "users", "categories", "dishes", "orders", "order_items", "settings",
-              "push_subscriptions", "notifications"]
+              "push_subscriptions", "notifications", "stores", "stock_items", "stock_moves",
+              "transfer_requests", "transfer_lines", "products"]
     buf = io.BytesIO()
     with transaction(conn), zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         if conn.postgres:  # one consistent snapshot of all tables

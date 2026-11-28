@@ -19,6 +19,13 @@ const ICONS = {
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>',
   list: '<path d="M9 6h12M9 12h12M9 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-width="3"/>',
   pot: '<path d="M4 11h16v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-5z"/><path d="M2 11h20"/><path d="M9 7.5c0-1.5 1-2 1-3.5M14 7.5c0-1.5 1-2 1-3.5"/>',
+  grid: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>',
+  box: '<path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5 12 12l8.5-4.5M12 12v9"/>',
+  warehouse: '<path d="M3 21V9l9-5 9 5v12"/><path d="M7 21v-8h10v8M7 17h10"/>',
+  inbox: '<path d="M4 13 6.5 5h11L20 13v6H4z"/><path d="M4 13h4.5l1.5 2h4l1.5-2H20"/>',
+  scan: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M8 8v8M11 8v8M14 8v8M17 8v8"/>',
+  chevR: '<path d="m9 6 6 6-6 6"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
   sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   bell: '<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
@@ -218,13 +225,39 @@ function busy(btn, on, label) {
 }
 
 /* ============================== shell, routing, events ============================== */
-function navItems() {
-  const items = [];
-  if (canOrder()) items.push(['/', 'home', 'Home'], ['/plan', 'calendar', 'Plan'], ['/now', 'bolt', 'Order now'], ['/orders', 'list', 'Orders']);
-  if (isKitchen()) items.push(['/kitchen', 'pot', 'Kitchen']);
-  if (S.user.isAdmin) items.push(['/admin', 'sliders', 'Admin']);
-  if (!canOrder()) items.push(['/me', 'user', 'Me']);
+function moduleOf(path) {
+  if (path.startsWith('/warehouse')) return 'warehouse';
+  if (path === '/' || path === '/me') return 'home';
+  return 'kitchen';
+}
+
+function navItems(mod) {
+  const items = [];  // [path, icon, label, exact match (true) or also-active prefix (string)]
+  if (mod === 'kitchen') {
+    if (canOrder()) items.push(['/food', 'home', 'Today', true], ['/plan', 'calendar', 'Plan'], ['/now', 'bolt', 'Order now'], ['/orders', 'list', 'Orders']);
+    if (isKitchen()) items.push(['/kitchen', 'pot', 'Kitchen']);
+    if (S.user.isAdmin) items.push(['/admin', 'sliders', 'Admin']);
+  } else if (mod === 'warehouse') {
+    if (S.user.houseId) items.push(['/warehouse', 'box', 'My stores', '/warehouse/store/']);
+    items.push(['/warehouse/main', 'warehouse', 'Main'], ['/warehouse/requests', 'inbox', 'Requests'], ['/warehouse/scan', 'scan', 'Scan']);
+  }
   return items;
+}
+
+function updateNav(path) {
+  const mod = moduleOf(path);
+  if (S.navModule !== mod) {
+    S.navModule = mod;
+    const items = navItems(mod);
+    $('#tabbar').innerHTML = items.map(([p, ic, label, exact]) =>
+      `<a class="tab" href="#${p}" data-path="${p}" ${exact ? 'data-exact="1"' : ''} ${typeof exact === 'string' ? `data-also="${exact}"` : ''}>${icon(ic)}<span>${label}</span></a>`).join('');
+    $('#tabbar').hidden = !items.length;
+  }
+  $$('.tab').forEach((t) => {
+    const p = t.dataset.path;
+    const also = t.dataset.also && path.startsWith(t.dataset.also);
+    t.classList.toggle('active', also || (t.dataset.exact ? path === p : path === p || path.startsWith(p + '/')));
+  });
 }
 
 function renderShell() {
@@ -234,13 +267,12 @@ function renderShell() {
     <a class="brand" href="#/"><img src="/static/icons/icon-192.png" alt="">
       <div><div class="brand-name">Stack House</div><div class="brand-sub">${esc(sub)}</div></div></a>
     <div class="header-actions">
+      <a class="icon-btn" href="#/" aria-label="All modules" title="All modules">${icon('grid')}</a>
       <button class="icon-btn" data-act="notifs" aria-label="Notifications">${icon('bell')}<span class="badge" id="unread" hidden></span></button>
       <a class="icon-btn" href="#/me" aria-label="My profile"><span class="avatar" ${h ? `style="--c:${esc(h.color)}"` : ''}>${esc(initials(S.user.name))}</span></a>
     </div>`;
-  $('#tabbar').innerHTML = navItems().map(([p, ic, label]) =>
-    `<a class="tab" href="#${p}" data-path="${p}">${icon(ic)}<span>${label}</span></a>`).join('');
+  S.navModule = null;
   $('#header').hidden = false;
-  $('#tabbar').hidden = false;
   updateBadge();
 }
 
@@ -252,7 +284,9 @@ function updateBadge() {
 }
 
 const ROUTES = [
-  [/^\/$/, 'home'], [/^\/login$/, 'login'], [/^\/setup$/, 'setup'],
+  [/^\/$/, 'launcher'], [/^\/food$/, 'home'], [/^\/login$/, 'login'], [/^\/setup$/, 'setup'],
+  [/^\/warehouse$/, 'whStores'], [/^\/warehouse\/main$/, 'whMain'], [/^\/warehouse\/store\/(\d+)$/, 'whStore'],
+  [/^\/warehouse\/requests$/, 'whRequests'], [/^\/warehouse\/scan$/, 'whScan'],
   [/^\/plan(?:\/(\d{4}-\d{2}-\d{2}))?$/, 'plan'], [/^\/now$/, 'now'], [/^\/orders$/, 'orders'],
   [/^\/kitchen(?:\/(\d{4}-\d{2}-\d{2}))?$/, 'kitchen'],
   [/^\/admin(?:\/(menu|sections|families|people|settings))?$/, 'admin'], [/^\/me$/, 'me'],
@@ -286,12 +320,13 @@ async function route() {
   if (!S.user) {
     const want = S.boot.setupNeeded ? '/setup' : '/login';
     if (path !== want) { ignoreHash = location.hash !== '#' + want; go(want); path = want; }
-  } else if (path === '/login' || path === '/setup' || (path === '/' && !canOrder())) {
-    path = canOrder() ? '/' : isKitchen() ? '/kitchen' : '/me';
+  } else if (path === '/login' || path === '/setup' || (path === '/food' && !canOrder())
+             || (path === '/warehouse' && !S.user.houseId)) {
+    path = path === '/warehouse' ? '/warehouse/main' : path === '/food' ? (isKitchen() ? '/kitchen' : '/') : '/';
     ignoreHash = true;
     go(path);
   }
-  let name = 'home';
+  let name = 'launcher';
   let args = [];
   for (const [re, n] of ROUTES) {
     const m = path.match(re);
@@ -299,10 +334,7 @@ async function route() {
   }
   S.actions = {}; S.inputs = {}; S.forms = {}; S.view = null;
   const seq = ++S.seq;
-  $$('.tab').forEach((t) => {
-    const p = t.dataset.path;
-    t.classList.toggle('active', p === '/' ? path === '/' : path.startsWith(p));
-  });
+  if (S.user) updateNav(path);
   window.scrollTo(0, 0);
   try {
     await VIEWS[name](seq, ...args);
@@ -367,6 +399,8 @@ async function poll() {
     S.unread = p.unread;
     updateBadge();
     let changed = p.version !== S.version;
+    if (S.whVersion !== undefined && p.warehouseVersion !== S.whVersion) changed = true;
+    S.whVersion = p.warehouseVersion;
     S.version = p.version;
     if (p.menuVersion !== S.menuVersion) {  // dishes or sections were edited: fetch the new menu
       S.menuVersion = p.menuVersion;
@@ -1445,7 +1479,7 @@ ADMIN.people = async (seq, head) => {
     return `<div class="list-item"><span class="avatar" ${h ? `style="--c:${esc(h.color)}"` : ''}>${esc(initials(u.name))}</span>
       <div class="grow"><div class="pk-name">${esc(u.name)} <span class="small muted">@${esc(u.username)}</span></div>
         <div class="row wrap" style="gap:6px;margin-top:3px">${u.isAdmin ? '<span class="pill accent">Admin</span>' : ''}${u.role === 'chef' ? '<span class="pill info">Chef</span>' : ''}
-          ${u.kitchenAlerts && u.role !== 'chef' ? '<span class="pill">Kitchen alerts</span>' : ''}${u.active ? '' : '<span class="pill danger">Inactive</span>'}
+          ${u.kitchenAlerts && u.role !== 'chef' ? '<span class="pill">Kitchen alerts</span>' : ''}${u.warehouseManager ? '<span class="pill info">Warehouse</span>' : ''}${u.active ? '' : '<span class="pill danger">Inactive</span>'}
           ${u.lastLoginAt ? `<span class="tiny muted">last login ${esc(ago(u.lastLoginAt))}</span>` : '<span class="tiny muted">never logged in</span>'}</div></div>
       <button class="icon-btn" data-act="edit" data-id="${u.id}" aria-label="Edit ${esc(u.name)}">${icon('edit')}</button></div>`;
   };
@@ -1477,7 +1511,7 @@ function userEditor(u, onSaved) {
       save: async (el, _e, s) => {
         keep();
         const body = { name: st.name, username: st.username, role: st.role, houseId: st.role === 'member' ? Number(st.houseId) : null,
-          isAdmin: st.isAdmin, kitchenAlerts: st.kitchenAlerts };
+          isAdmin: st.isAdmin, kitchenAlerts: st.kitchenAlerts, warehouseManager: st.warehouseManager };
         if (u) body.active = st.active;
         if (st.password) body.password = st.password;
         busy(el, true);
@@ -1499,6 +1533,7 @@ function userEditor(u, onSaved) {
     name: u ? u.name : '', username: u ? u.username : '', password: '',
     houseId: u && u.houseId ? u.houseId : S.boot.houses[0] && S.boot.houses[0].id,
     isAdmin: u ? u.isAdmin : false, kitchenAlerts: u ? u.kitchenAlerts : false, active: u ? u.active : true,
+    warehouseManager: u ? u.warehouseManager : false,
   });
   function keep() {
     const v = (id) => $(id, sheet.el);
@@ -1509,6 +1544,7 @@ function userEditor(u, onSaved) {
     if (v('#ue-house')) st.houseId = v('#ue-house').value;
     st.isAdmin = v('#ue-admin').checked;
     st.kitchenAlerts = st.role === 'chef' ? true : v('#ue-alerts').checked;
+    st.warehouseManager = v('#ue-wh').checked;
     if (v('#ue-active')) st.active = v('#ue-active').checked;
   }
   function draw() {
@@ -1525,6 +1561,7 @@ function userEditor(u, onSaved) {
         ${S.boot.houses.map((h) => `<option value="${h.id}" ${String(h.id) === String(st.houseId) ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select></div>` : ''}
       <label class="switch"><input type="checkbox" id="ue-admin" ${st.isAdmin ? 'checked' : ''} ${self ? 'disabled' : ''}> Admin — can edit the menu, people and settings</label>
       ${st.role === 'member' ? `<label class="switch"><input type="checkbox" id="ue-alerts" ${st.kitchenAlerts ? 'checked' : ''}> Kitchen alerts — also receive the chef's notifications</label>` : '<input type="checkbox" id="ue-alerts" checked hidden>'}
+      <label class="switch"><input type="checkbox" id="ue-wh" ${st.warehouseManager ? 'checked' : ''}> Warehouse manager — runs the main warehouse and approves requests</label>
       ${u ? `<label class="switch"><input type="checkbox" id="ue-active" ${st.active ? 'checked' : ''} ${self ? 'disabled' : ''}> Active — can log in</label>` : ''}
       <div class="err" id="ue-err"></div>`);
   }
@@ -1623,6 +1660,532 @@ ADMIN.settings = async (seq, head) => {
     } catch (e) { busy(el, false); fail(e); }
   };
   S.view = { isDirty: dirty };
+};
+
+
+/* ============================== start page ============================== */
+VIEWS.launcher = async (seq) => {
+  const [daysRes, wh] = await Promise.all([
+    canOrder() ? api('/days').catch(() => null) : null,
+    api('/warehouse/overview').catch(() => null),
+  ]);
+  const hr = new Date().getHours();
+  const hello = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+  let kStatus = S.boot.kitchen.open ? `Kitchen open until ${S.boot.kitchen.until}` : 'Kitchen closed now';
+  if (daysRes) {
+    const tm = daysRes.days.find((d) => d.date === addDays(S.boot.today, 1));
+    if (tm && tm.open) kStatus = tm.isSet ? '✓ Tomorrow is set' : tm.locked ? 'Tomorrow is locked' : 'Tomorrow not set yet';
+  }
+  const wParts = [];
+  if (wh) {
+    if (wh.pending) wParts.push(`${plural(wh.pending, 'request')} waiting`);
+    const low = wh.stores.reduce((n, st) => n + st.lowCount, 0);
+    if (low) wParts.push(`${low} running low`);
+    if (!wParts.length) wParts.push(wh.hasHouse ? plural(wh.stores.length, 'store') : `${plural(wh.main.itemCount, 'item')} in the main warehouse`);
+  }
+  const tile = (href, cls, ic, title, text, status) => `<a class="card module-tile" href="${href}">
+      <div class="mt-ico ${cls}">${icon(ic)}</div>
+      <div class="grow"><h2>${title}</h2><p class="muted small">${text}</p>${status ? `<div class="mt-status">${esc(status)}</div>` : ''}</div>
+      <span class="mt-go">${icon('chevR')}</span></a>`;
+  if (!paint(seq, `
+    <div class="hello"><div><div class="eyebrow">Stack House${myHouse() ? ` · ${esc(myHouse().name)} family` : ''}</div>
+      <h1>${hello}, ${esc(S.user.name.split(' ')[0])}</h1></div></div>
+    <div class="modules">
+      ${tile(canOrder() ? '#/food' : '#/kitchen', 'kitchen', 'pot', 'Kitchen', canOrder() ? 'Plan lunch & dinner, order food now' : 'Orders, prep lists and requests', kStatus)}
+      ${tile(S.user.houseId ? '#/warehouse' : '#/warehouse/main', 'warehouse', 'box', 'Warehouse', 'Your stores, stock and the main warehouse', wParts.join(' · '))}
+      ${S.user.isAdmin ? tile('#/admin', 'admin', 'sliders', 'Admin', 'Menu, people, families and settings', '') : ''}
+    </div>`)) return;
+  S.view = { refresh: () => VIEWS.launcher(S.seq) };
+};
+
+/* ============================== warehouse ============================== */
+const UNITS_DEFAULT = ['pcs', 'pack', 'box', 'carton', 'bottle', 'can', 'jar', 'bag', 'kg', 'g', 'L', 'ml', 'dozen', 'roll', 'tray'];
+S.whCart = {};
+const fmtQ = (q) => String(Math.round(Number(q || 0) * 1000) / 1000);
+const step = (unit) => 1;
+
+function expiryPill(exp) {
+  if (!exp) return '';
+  const days = Math.round((Date.parse(exp + 'T12:00:00Z') - Date.parse(S.boot.today + 'T12:00:00Z')) / 86400000);
+  if (days < 0) return '<span class="pill danger">Expired</span>';
+  if (days <= 7) return `<span class="pill warn">Expires ${days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`}</span>`;
+  return `<span class="pill">Exp. ${esc(fmtDay(exp, { day: 'numeric', month: 'short', year: 'numeric' }))}</span>`;
+}
+const itemThumb = (it) => `<div class="thumb">${it.image ? `<img src="${esc(it.image)}" alt="" loading="lazy">` : '📦'}</div>`;
+
+function pickPhoto(capture = true) {
+  return new Promise((resolve) => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = 'image/*';
+    if (capture) inp.setAttribute('capture', 'environment');
+    inp.onchange = () => resolve(inp.files[0] || null);
+    inp.click();
+  });
+}
+
+async function scanFromCamera() {
+  const file = await pickPhoto(true);
+  if (!file) return null;
+  toast('Reading the barcode…');
+  const image = await resizeImage(file, 1800);
+  return api('/warehouse/scan', { method: 'POST', body: { image } });
+}
+
+function productLine(p) {
+  if (!p) return '';
+  return [p.brand, p.size].filter(Boolean).map(esc).join(' · ');
+}
+
+/* item editor: create (store given) or edit (item given) */
+function itemEditor({ item = null, store, units, prefill = {}, onSaved }) {
+  const st = {
+    name: item ? item.name : prefill.name || '', barcode: item ? item.barcode || '' : prefill.barcode || '',
+    unit: item ? item.unit : 'pcs', quantity: item ? fmtQ(item.quantity) : '1', minQuantity: item ? fmtQ(item.minQuantity) : '',
+    expiry: item ? item.expiry || '' : '', notes: item ? item.notes : '',
+    image: undefined, productImage: item ? null : prefill.image || null,
+  };
+  const current = () => (st.image !== undefined ? st.image : item ? item.image : st.productImage);
+  const sheet = openSheet({
+    title: item ? 'Edit item' : `Add to ${store.name}`,
+    body: '',
+    foot: `${item ? `<button class="btn danger-ghost" data-sact="del" style="margin-right:auto">${icon('trash')} Delete</button>` : ''}
+      <button class="btn secondary" data-sact="close">Cancel</button><button class="btn" data-sact="save">Save</button>`,
+    actions: {
+      scan: async (el, _e, s) => {
+        keep();
+        try {
+          const r = await scanFromCamera();
+          if (!r) return;
+          st.barcode = r.barcode;
+          if (r.product) {
+            if (!st.name) st.name = r.product.name + (r.product.size ? ` ${r.product.size}` : '');
+            if (!current() && r.product.image) st.productImage = r.product.image;
+            toast(`Found: ${r.product.name}`);
+          } else toast('Barcode read — not in the product databases, so type its name.');
+          draw();
+        } catch (e) { fail(e); }
+      },
+      lookup: async (_el, _e, s) => {
+        keep();
+        if (!st.barcode) { toast('Type the numbers under the barcode first.', { error: true }); return; }
+        try {
+          const r = await api(`/warehouse/lookup?barcode=${encodeURIComponent(st.barcode)}`);
+          if (r.product) {
+            if (!st.name) st.name = r.product.name + (r.product.size ? ` ${r.product.size}` : '');
+            if (!current() && r.product.image) st.productImage = r.product.image;
+            toast(`Found: ${r.product.name}`);
+            draw();
+          } else toast('Not found in the product databases — type its name.');
+        } catch (e) { fail(e); }
+      },
+      photo: async () => {
+        keep();
+        const f = await pickPhoto(false);
+        if (!f) return;
+        try { st.image = await resizeImage(f); draw(); } catch (e) { fail(e); }
+      },
+      rmphoto: () => { keep(); st.image = null; st.productImage = null; draw(); },
+      history: async () => {
+        try {
+          const { moves } = await api(`/warehouse/items/${item.id}/history`);
+          openSheet({ title: `History · ${item.name}`, cls: 'small', body: moves.length ? `<div class="list">${moves.map((m) => `
+            <div class="list-item"><span class="pill ${m.delta > 0 ? 'ok' : m.delta < 0 ? 'warn' : ''}">${m.delta > 0 ? '+' : ''}${fmtQ(m.delta)}</span>
+              <div class="grow"><b>${esc(m.reason)}</b>${m.note ? ` <span class="muted small">${esc(m.note)}</span>` : ''}
+              <div class="tiny muted">${esc(m.by || '—')} · ${esc(ago(m.at))} · then ${fmtQ(m.after)}</div></div></div>`).join('')}</div>`
+            : '<p class="muted">No changes yet.</p>' });
+        } catch (e) { fail(e); }
+      },
+      save: async (el, _e, s) => {
+        keep();
+        const body = { name: st.name, barcode: st.barcode || null, unit: st.unit, quantity: st.quantity || 0,
+          minQuantity: st.minQuantity || 0, expiry: st.expiry || null, notes: st.notes };
+        if (st.image !== undefined) body.image = st.image;
+        else if (!item && st.productImage) body.useProductImage = true;
+        busy(el, true);
+        try {
+          await api(item ? `/warehouse/items/${item.id}` : `/warehouse/stores/${store.id}/items`, { method: item ? 'PUT' : 'POST', body });
+          s.close();
+          toast(item ? 'Saved' : `Added to ${store.name} ✓`);
+          onSaved();
+        } catch (e) { busy(el, false); $('#ie-err', s.el).textContent = e.message; }
+      },
+      del: async (_el, _e, s) => {
+        if (!(await ask({ title: `Delete ${item.name}?`, message: 'It will be removed from this store, with its history.', ok: 'Delete', danger: true }))) return;
+        try { await api(`/warehouse/items/${item.id}`, { method: 'DELETE', body: {} }); s.close(); toast('Deleted'); onSaved(); } catch (e) { fail(e); }
+      },
+    },
+  });
+  function keep() {
+    const v = (id) => $(id, sheet.el);
+    if (!v('#ie-name')) return;
+    st.name = v('#ie-name').value.trim();
+    st.barcode = v('#ie-code').value.trim();
+    st.unit = v('#ie-unit').value;
+    st.quantity = v('#ie-qty').value;
+    st.minQuantity = v('#ie-min').value;
+    st.expiry = v('#ie-exp').value;
+    st.notes = v('#ie-notes').value;
+  }
+  function draw() {
+    const img = current();
+    sheet.body(`
+      <div class="photo-pick"><div class="thumb">${img ? `<img src="${esc(img)}" alt="">` : '📦'}</div>
+        <div class="stack" style="gap:6px"><button class="btn sm secondary" data-sact="photo">${icon('camera')} ${img ? 'Change photo' : 'Add photo'}</button>
+        ${img ? '<button class="btn sm ghost" data-sact="rmphoto">Remove photo</button>' : ''}</div></div>
+      <div class="field"><label for="ie-code">Barcode (optional)</label>
+        <div class="row"><input class="input grow" id="ie-code" inputmode="numeric" autocomplete="off" placeholder="Scan or type it" value="${esc(st.barcode)}">
+          <button class="btn sm secondary" data-sact="scan">${icon('scan')} Scan</button>
+          <button class="btn sm ghost" data-sact="lookup" title="Look up typed barcode">${icon('search')}</button></div></div>
+      <div class="field"><label for="ie-name">Name</label><input class="input" id="ie-name" maxlength="80" placeholder="e.g. Basmati rice" value="${esc(st.name)}"></div>
+      <div class="form-grid two">
+        <div class="field"><label for="ie-qty">Quantity</label><input class="input" id="ie-qty" type="number" inputmode="decimal" step="any" min="0" value="${esc(st.quantity)}"></div>
+        <div class="field"><label for="ie-unit">Unit</label><select class="input" id="ie-unit">${units.map((u) => `<option ${u === st.unit ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></div>
+        <div class="field"><label for="ie-min">Warn me when at or below</label><input class="input" id="ie-min" type="number" inputmode="decimal" step="any" min="0" placeholder="Optional" value="${esc(st.minQuantity === '0' ? '' : st.minQuantity)}"></div>
+        <div class="field"><label for="ie-exp">Expiry date (optional)</label><input class="input" id="ie-exp" type="date" value="${esc(st.expiry)}"></div></div>
+      <div class="field"><label for="ie-notes">Notes (optional)</label><input class="input" id="ie-notes" maxlength="300" placeholder="e.g. top shelf" value="${esc(st.notes)}"></div>
+      ${item ? `<button class="btn sm ghost" data-sact="history" style="align-self:flex-start">${icon('history')} History</button>` : ''}
+      <div class="err" id="ie-err"></div>`);
+  }
+  draw();
+  setTimeout(() => { if (!item && !st.name) { const n = $('#ie-name', sheet.el); if (n) n.focus(); } }, 60);
+}
+
+function storeEditor(store, onSaved) {
+  openSheet({
+    title: store ? 'Rename store' : 'New store',
+    cls: 'small',
+    body: `<p class="small muted">${store ? '' : 'For example Pantry, Freezer, Fridge or Store room. Only your family can see it.'}</p>
+      <div class="row"><input class="input sec-emoji" id="se-icon" maxlength="8" value="${esc(store ? store.icon : '📦')}" aria-label="Emoji" style="width:56px;flex:none;text-align:center">
+        <input class="input grow" id="se-name" maxlength="40" placeholder="Store name" value="${esc(store ? store.name : '')}"></div>
+      <div class="err" id="se-err"></div>`,
+    foot: '<button class="btn secondary" data-sact="close">Cancel</button><button class="btn" data-sact="save">Save</button>',
+    actions: {
+      save: async (el, _e, s) => {
+        const body = { name: $('#se-name', s.el).value, icon: $('#se-icon', s.el).value };
+        busy(el, true);
+        try {
+          const r = await api(store ? `/warehouse/stores/${store.id}` : '/warehouse/stores', { method: store ? 'PUT' : 'POST', body });
+          s.close();
+          onSaved(r);
+        } catch (e) { busy(el, false); $('#se-err', s.el).textContent = e.message; }
+      },
+    },
+  });
+  setTimeout(() => { const n = $('#se-name'); if (n) n.focus(); }, 60);
+}
+
+VIEWS.whStores = async (seq) => {
+  const o = await api('/warehouse/overview');
+  S.whUnits = o.units;
+  const storeTile = (st, href) => `<a class="card store-tile" href="${href}">
+      <div class="st-ico">${esc(st.icon)}</div>
+      <div class="grow"><h2>${esc(st.name)}</h2><div class="small muted">${plural(st.itemCount, 'item')}</div>
+        <div class="row wrap" style="gap:6px;margin-top:6px">${st.lowCount ? `<span class="pill warn">${st.lowCount} low</span>` : ''}${st.expiringCount ? `<span class="pill danger">${st.expiringCount} expiring</span>` : ''}</div></div>
+      <span class="mt-go">${icon('chevR')}</span></a>`;
+  if (!paint(seq, `
+    <div class="page-head"><div><div class="eyebrow">Warehouse · ${esc(myHouse().name)} family</div><h1>My stores</h1></div>
+      <button class="btn" data-act="new">${icon('plus')} New store</button></div>
+    <div class="stack">
+      ${o.pending ? `<a class="banner info" href="#/warehouse/requests" style="text-decoration:none">${icon('inbox')}<div><b>${plural(o.pending, 'request')} waiting</b> — tap to see</div></a>` : ''}
+      ${o.stores.length ? `<div class="store-grid">${o.stores.map((st) => storeTile(st, `#/warehouse/store/${st.id}`)).join('')}</div>`
+        : `<div class="card empty"><div class="em">🗄️</div><p><b>No stores yet.</b><br>Create one for each place you keep things — like Pantry, Freezer or Store room. Only your family can see them.</p>
+           <p style="margin-top:12px"><button class="btn" data-act="new">${icon('plus')} Create a store</button></p></div>`}
+      <div class="section-title"><h2>Shared by everyone</h2></div>
+      ${storeTile(o.main, '#/warehouse/main')}
+    </div>`)) return;
+  S.actions.new = () => storeEditor(null, (st) => { toast(`Created ${st.name} ✓`); go(`/warehouse/store/${st.id}`); });
+  S.view = { refresh: () => VIEWS.whStores(S.seq) };
+};
+
+function storeView(isMain) {
+  return async (seq, id) => {
+    let data;
+    if (isMain) {
+      const o = await api('/warehouse/overview');
+      data = await api(`/warehouse/stores/${o.main.id}`);
+      data.hasHouse = o.hasHouse;
+      data.myStores = o.stores;
+    } else {
+      data = await api(`/warehouse/stores/${id}`);
+    }
+    if (seq !== S.seq) return;
+    const st = data.store;
+    S.whUnits = data.units || UNITS_DEFAULT;
+    let q = '';
+    let filter = 'all';
+    const canRequest = isMain && data.hasHouse;
+
+    const row = (it) => {
+      let right;
+      if (!isMain) {
+        right = `<div class="stepper qty"><button data-act="adj" data-id="${it.id}" data-d="-1" aria-label="Use one">${icon('minus')}</button>
+          <div class="val">${fmtQ(it.quantity)}<small>${esc(it.unit)}</small></div>
+          <button data-act="adj" data-id="${it.id}" data-d="1" aria-label="Add one">${icon('plus')}</button></div>`;
+      } else {
+        const inCart = S.whCart[it.id];
+        const stock = `<div class="wh-avail"><b>${fmtQ(it.quantity)}</b> <span class="small muted">${esc(it.unit)}</span></div>`;
+        right = stock + (!canRequest || it.quantity <= 0 ? '' : inCart
+          ? `<div class="stepper qty"><button data-act="cdec" data-id="${it.id}" aria-label="Less">${icon(inCart <= 1 ? 'trash' : 'minus')}</button>
+              <div class="val">${fmtQ(inCart)}<small>asked</small></div>
+              <button data-act="cinc" data-id="${it.id}" aria-label="More">${icon('plus')}</button></div>`
+          : `<button class="btn sm secondary" data-act="cadd" data-id="${it.id}">Request</button>`);
+      }
+      return `<div class="wh-row">${itemThumb(it)}
+        <button class="wh-name" data-act="item" data-id="${it.id}"><div class="pk-name">${esc(it.name)}</div>
+          <div class="row wrap" style="gap:6px;margin-top:3px">${it.low ? '<span class="pill warn">Low</span>' : ''}${expiryPill(it.expiry)}${it.quantity <= 0 ? '<span class="pill">Out</span>' : ''}</div></button>
+        ${right}</div>`;
+    };
+
+    const draw = () => {
+      const today = S.boot.today;
+      const soon = addDays(today, 7);
+      const list = data.items.filter((it) => (!q || it.name.toLowerCase().includes(q) || (it.barcode || '').includes(q))
+        && (filter === 'all' || (filter === 'low' && it.low) || (filter === 'exp' && it.expiry && it.expiry <= soon)));
+      const nLow = data.items.filter((it) => it.low).length;
+      const nExp = data.items.filter((it) => it.expiry && it.expiry <= soon).length;
+      $('#wh-filters').innerHTML = [['all', `All <span class="n">${data.items.length}</span>`], ['low', `Low <span class="n">${nLow}</span>`], ['exp', `Expiring <span class="n">${nExp}</span>`]]
+        .map(([k, l]) => `<button class="chip ${filter === k ? 'active' : ''}" data-act="filter" data-f="${k}">${l}</button>`).join('');
+      $('#wh-list').innerHTML = list.length ? list.map(row).join('')
+        : `<div class="empty"><div class="em">${q || filter !== 'all' ? '🔎' : '📦'}</div><p>${q || filter !== 'all' ? 'Nothing matches.' : data.canEdit ? 'No items yet. Tap “Add item”, or scan a barcode.' : 'The main warehouse is empty for now.'}</p></div>`;
+      const n = Object.keys(S.whCart).length;
+      const bar = $('#cart-bar');
+      if (bar) {
+        bar.hidden = !n;
+        bar.innerHTML = `<div class="grow small"><b>${plural(n, 'item')}</b> in your request</div><button class="btn" data-act="review">Review &amp; send</button>`;
+      }
+    };
+
+    if (!paint(seq, `
+      <div class="page-head"><div><div class="eyebrow">${isMain ? 'Warehouse · shared by everyone' : `Warehouse · ${esc(myHouse().name)} family`}</div>
+        <h1>${esc(st.icon)} ${esc(st.name)}</h1></div>
+        <div class="row">${data.canEdit ? `<button class="btn sm secondary" data-act="rename">${icon('edit')} Rename</button>` : ''}
+          ${!isMain ? `<button class="btn sm danger-ghost" data-act="delstore">${icon('trash')}</button>` : ''}</div></div>
+      ${isMain && !data.canEdit ? `<p class="muted" style="margin:-6px 0 12px">${canRequest ? 'Tap “Request” on what you need; the warehouse manager will send it to one of your stores.' : 'You can browse what is in the main warehouse.'}</p>` : ''}
+      <div class="row wrap" style="margin-bottom:10px"><div class="search grow" style="flex-basis:220px">${icon('search')}<input class="input" type="search" data-in="q" placeholder="Search by name or barcode"></div>
+        ${data.canEdit ? `<button class="btn secondary" data-act="scanadd">${icon('scan')} Scan</button><button class="btn" data-act="add">${icon('plus')} Add item</button>` : ''}</div>
+      <div class="chips" id="wh-filters"></div>
+      <div class="card" style="margin-top:6px"><div id="wh-list"></div></div>
+      ${isMain ? '<div class="save-bar" id="cart-bar" hidden></div>' : ''}`)) return;
+    draw();
+
+    const reload = async () => {
+      const fresh = await api(`/warehouse/stores/${st.id}`);
+      Object.assign(data, fresh);
+      draw();
+    };
+    const find = (el) => data.items.find((x) => x.id === Number(el.dataset.id));
+    S.actions.filter = (el) => { filter = el.dataset.f; draw(); };
+    S.inputs.q = (el) => { q = el.value.trim().toLowerCase(); draw(); };
+    S.actions.add = () => itemEditor({ store: st, units: S.whUnits, onSaved: reload });
+    S.actions.scanadd = async () => {
+      try {
+        const r = await scanFromCamera();
+        if (!r) return;
+        const here = (r.inStores || []).find((x) => x.storeId === st.id);
+        if (here) {
+          const it = data.items.find((x) => x.id === here.itemId);
+          toast(`${here.name} is already here — update its quantity.`);
+          if (it) itemEditor({ item: it, store: st, units: S.whUnits, onSaved: reload });
+          return;
+        }
+        itemEditor({ store: st, units: S.whUnits, onSaved: reload,
+          prefill: { barcode: r.barcode, name: r.product ? r.product.name + (r.product.size ? ` ${r.product.size}` : '') : '', image: r.product && r.product.image } });
+        if (!r.product) toast('Barcode read — type the item name.');
+      } catch (e) { fail(e); }
+    };
+    S.actions.item = (el) => {
+      const it = find(el);
+      if (data.canEdit) itemEditor({ item: it, store: st, units: S.whUnits, onSaved: reload });
+      else openSheet({ title: it.name, cls: 'small', body: `<div class="photo-pick">${itemThumb(it)}<div><b>${fmtQ(it.quantity)} ${esc(it.unit)}</b> in the main warehouse
+          ${it.barcode ? `<div class="tiny muted">Barcode ${esc(it.barcode)}</div>` : ''}${it.notes ? `<div class="small muted">${esc(it.notes)}</div>` : ''}</div></div>` });
+    };
+    S.actions.adj = async (el) => {
+      const it = find(el);
+      const d = Number(el.dataset.d);
+      if (d < 0 && it.quantity <= 0) return;
+      try { Object.assign(it, await api(`/warehouse/items/${it.id}/adjust`, { method: 'POST', body: { delta: d } })); draw(); }
+      catch (e) { fail(e); }
+    };
+    S.actions.cadd = (el) => { S.whCart[Number(el.dataset.id)] = Math.min(1, find(el).quantity) || 1; draw(); };
+    S.actions.cinc = (el) => { const it = find(el); S.whCart[it.id] = Math.min(it.quantity, (S.whCart[it.id] || 0) + 1); draw(); };
+    S.actions.cdec = (el) => { const id = Number(el.dataset.id); S.whCart[id] = (S.whCart[id] || 0) - 1; if (S.whCart[id] <= 0) delete S.whCart[id]; draw(); };
+    S.actions.review = () => requestSheet(data, () => { S.whCart = {}; reload(); });
+    S.actions.rename = () => storeEditor(st, (r) => { Object.assign(st, r); toast('Saved'); VIEWS[isMain ? 'whMain' : 'whStore'](S.seq, st.id); });
+    S.actions.delstore = async () => {
+      if (!(await ask({ title: `Delete ${st.name}?`, message: data.items.length ? `Its ${plural(data.items.length, 'item')} will be deleted too. This can't be undone.` : 'This store is empty.', ok: 'Delete store', danger: true }))) return;
+      try { await api(`/warehouse/stores/${st.id}`, { method: 'DELETE', body: {} }); toast('Store deleted'); go('/warehouse'); } catch (e) { fail(e); }
+    };
+    S.view = { refresh: () => VIEWS[isMain ? 'whMain' : 'whStore'](S.seq, id) };
+  };
+}
+VIEWS.whStore = storeView(false);
+VIEWS.whMain = storeView(true);
+
+function requestSheet(data, onSent) {
+  const lines = () => Object.entries(S.whCart).map(([id, qty]) => ({ it: data.items.find((x) => x.id === Number(id)), qty })).filter((l) => l.it);
+  const sheet = openSheet({
+    title: 'Request from the main warehouse',
+    body: '',
+    foot: '<button class="btn secondary" data-sact="close">Cancel</button><button class="btn" data-sact="send">Send request</button>',
+    actions: {
+      inc: (el) => { keep(); const l = lines().find((x) => x.it.id === Number(el.dataset.id)); S.whCart[l.it.id] = Math.min(l.it.quantity, l.qty + 1); draw(); },
+      dec: (el) => { keep(); const id = Number(el.dataset.id); S.whCart[id] -= 1; if (S.whCart[id] <= 0) delete S.whCart[id]; draw(); },
+      send: async (el, _e, s) => {
+        keep();
+        const ls = lines();
+        if (!ls.length) { s.close(); return; }
+        busy(el, true, 'Sending…');
+        try {
+          let toStoreId = Number(form.store);
+          if (!toStoreId) {
+            const created = await api('/warehouse/stores', { method: 'POST', body: { name: form.newStore || 'Pantry', icon: '🗄️' } });
+            toStoreId = created.id;
+          }
+          await api('/warehouse/requests', { method: 'POST', body: { toStoreId, notes: form.notes,
+            lines: ls.map((l) => ({ itemId: l.it.id, quantity: l.qty })) } });
+          s.close();
+          toast('Request sent — the warehouse manager has been notified ✓');
+          onSent();
+          go('/warehouse/requests');
+        } catch (e) { busy(el, false); $('#rq-err', s.el).textContent = e.message; }
+      },
+    },
+  });
+  const form = { store: data.myStores[0] ? String(data.myStores[0].id) : '', newStore: 'Pantry', notes: '' };
+  function keep() {
+    const v = (id) => $(id, sheet.el);
+    if (v('#rq-store')) form.store = v('#rq-store').value;
+    if (v('#rq-new')) form.newStore = v('#rq-new').value;
+    if (v('#rq-notes')) form.notes = v('#rq-notes').value;
+  }
+  function draw() {
+    const ls = lines();
+    sheet.body(`${ls.length ? `<div class="picked">${ls.map((l) => `<div class="pk-row">${itemThumb(l.it)}
+        <div class="grow"><div class="pk-name">${esc(l.it.name)}</div><div class="tiny muted">${fmtQ(l.it.quantity)} ${esc(l.it.unit)} available</div></div>
+        <div class="stepper"><button data-sact="dec" data-id="${l.it.id}" aria-label="Less">${icon(l.qty <= 1 ? 'trash' : 'minus')}</button>
+          <div class="val">${fmtQ(l.qty)}<small>${esc(l.it.unit)}</small></div>
+          <button data-sact="inc" data-id="${l.it.id}" aria-label="More">${icon('plus')}</button></div></div>`).join('')}</div>`
+      : '<p class="muted">Your request is empty.</p>'}
+      <div class="field"><label for="rq-store">Deliver to</label>
+        ${data.myStores.length ? `<select class="input" id="rq-store">${data.myStores.map((m) => `<option value="${m.id}" ${String(m.id) === form.store ? 'selected' : ''}>${esc(m.icon)} ${esc(m.name)}</option>`).join('')}</select>`
+          : `<input class="input" id="rq-new" maxlength="40" value="${esc(form.newStore)}"><span class="tiny muted">You have no stores yet — this one will be created for your family.</span>`}</div>
+      <div class="field"><label for="rq-notes">Note for the warehouse (optional)</label><input class="input" id="rq-notes" maxlength="300" value="${esc(form.notes)}" placeholder="e.g. needed by Thursday"></div>
+      <div class="err" id="rq-err"></div>`);
+  }
+  draw();
+}
+
+const REQ_STATUS = { pending: ['warn', 'Waiting'], approved: ['ok', 'Approved'], rejected: ['danger', 'Declined'], cancelled: ['', 'Cancelled'] };
+function requestCard(r, { manager = false, mine = false } = {}) {
+  const [cls, label] = REQ_STATUS[r.status] || ['', r.status];
+  return `<div class="card urgent-card" style="--c:${esc(r.houseColor)}">
+    <div class="row between wrap"><span class="house-tag"><span class="dot" style="--c:${esc(r.houseColor)}"></span>${esc(r.houseName)} family</span>
+      <span class="pill ${cls}">${label}</span></div>
+    <div class="small muted" style="margin-top:2px">${esc(ago(r.createdAt))} · by ${esc(r.requestedBy || '—')} · to ${esc(r.toStoreIcon || '')} ${esc(r.toStoreName || 'deleted store')}</div>
+    <ul class="order-items">${r.lines.map((l) => `<li><span>${esc(l.name)}</span><span class="q">${r.status === 'approved' && l.sent !== l.quantity
+      ? `<s class="muted">${fmtQ(l.quantity)}</s>&nbsp;${fmtQ(l.sent || 0)}` : fmtQ(l.quantity)} ${esc(l.unit)}${manager && r.status === 'pending' ? ` <span class="tiny muted">(${fmtQ(l.available || 0)} left)</span>` : ''}</span></li>`).join('')}</ul>
+    ${r.notes ? `<div class="note">“${esc(r.notes)}”</div>` : ''}
+    ${r.decisionNote ? `<div class="banner info" style="margin-top:8px">${icon('warehouse')}<div>${esc(r.decidedBy || 'Warehouse')}: ${esc(r.decisionNote)}</div></div>` : ''}
+    ${r.status === 'pending' ? `<div class="row wrap" style="margin-top:12px">
+      ${manager ? `<button class="btn sm ok" data-act="approve" data-id="${r.id}">${icon('check')} Approve</button><button class="btn sm danger-ghost" data-act="reject" data-id="${r.id}">Decline</button>` : ''}
+      ${mine ? `<button class="btn sm danger-ghost" data-act="cancel" data-id="${r.id}">Cancel request</button>` : ''}</div>` : ''}</div>`;
+}
+
+VIEWS.whRequests = async (seq) => {
+  const d = await api('/warehouse/requests');
+  const all = [...d.waiting, ...d.mine, ...d.handled];
+  const myPending = d.mine.filter((r) => r.status === 'pending');
+  if (!paint(seq, `
+    <div class="page-head"><div><div class="eyebrow">Warehouse</div><h1>Requests</h1></div>
+      <a class="btn secondary" href="#/warehouse/main">${icon('warehouse')} Main warehouse</a></div>
+    ${d.isManager ? `<div class="section-title" style="margin-top:4px"><h2>Waiting for you</h2><span class="count">${d.waiting.length || ''}</span></div>
+      <div class="k-grid cols">${d.waiting.length ? d.waiting.map((r) => requestCard(r, { manager: true, mine: r.houseId === S.user.houseId })).join('') : '<p class="muted">Nothing to approve right now.</p>'}</div>` : ''}
+    ${S.user.houseId ? `<div class="section-title"><h2>Your family's requests</h2></div>
+      <div class="k-grid cols">${d.mine.length ? d.mine.filter((r) => !(d.isManager && r.status === 'pending')).map((r) => requestCard(r, { mine: true })).join('') || (myPending.length ? '<p class="muted">Your waiting requests are listed above.</p>' : '') : `<div class="card empty"><div class="em">📦</div><p>No requests yet. Open the <a href="#/warehouse/main">main warehouse</a> and tap “Request” on what you need.</p></div>`}</div>` : ''}
+    ${d.isManager && d.handled.length ? `<details style="margin-top:18px"><summary class="small muted" style="cursor:pointer">Recently handled (${d.handled.length})</summary>
+      <div class="k-grid cols" style="margin-top:10px">${d.handled.map((r) => requestCard(r)).join('')}</div></details>` : ''}`, true)) return;
+  const byId = (el) => all.find((r) => r.id === Number(el.dataset.id));
+  S.actions.cancel = async (el) => {
+    if (!(await ask({ title: 'Cancel this request?', ok: 'Cancel request', danger: true }))) return;
+    try { await api(`/warehouse/requests/${el.dataset.id}/cancel`, { method: 'POST', body: {} }); toast('Request cancelled'); VIEWS.whRequests(S.seq); } catch (e) { fail(e); }
+  };
+  S.actions.reject = async (el) => {
+    const note = await ask({ title: 'Decline this request?', message: 'Tell the family why (optional).', ok: 'Decline', danger: true, input: { placeholder: 'e.g. out of stock until next week' } });
+    if (note === null) return;
+    try { await api(`/warehouse/requests/${el.dataset.id}/reject`, { method: 'POST', body: { note } }); toast('Declined — the family was told'); VIEWS.whRequests(S.seq); } catch (e) { fail(e); }
+  };
+  S.actions.approve = (el) => {
+    const r = byId(el);
+    openSheet({
+      title: `Send to ${r.houseName} family`,
+      body: `<p class="small muted">Change a number to send less (0 = don't send). Stock moves from the main warehouse to their ${esc(r.toStoreName || 'store')}.</p>
+        <div class="list">${r.lines.map((l) => `<div class="list-item"><div class="grow"><b>${esc(l.name)}</b>
+          <div class="tiny muted">asked ${fmtQ(l.quantity)} ${esc(l.unit)} · ${fmtQ(l.available || 0)} left</div></div>
+          <input class="input" style="width:96px" type="number" inputmode="decimal" step="any" min="0" max="${l.available || 0}" data-line="${l.id}" value="${fmtQ(Math.min(l.quantity, l.available || 0))}" aria-label="Send">
+          <span class="small muted">${esc(l.unit)}</span></div>`).join('')}</div>
+        <div class="field"><label for="ap-note">Note for the family (optional)</label><input class="input" id="ap-note" maxlength="300"></div>
+        <div class="err" id="ap-err"></div>`,
+      foot: '<button class="btn secondary" data-sact="close">Cancel</button><button class="btn ok" data-sact="go">Approve &amp; send</button>',
+      actions: {
+        go: async (b, _e, s) => {
+          busy(b, true, 'Sending…');
+          try {
+            await api(`/warehouse/requests/${r.id}/approve`, { method: 'POST', body: { note: $('#ap-note', s.el).value,
+              lines: $$('[data-line]', s.el).map((i) => ({ id: Number(i.dataset.line), sent: i.value || 0 })) } });
+            s.close();
+            toast('Approved — stock moved and the family was told ✓');
+            VIEWS.whRequests(S.seq);
+          } catch (e) { busy(b, false); $('#ap-err', s.el).textContent = e.message; }
+        },
+      },
+    });
+  };
+  S.view = { refresh: () => VIEWS.whRequests(S.seq) };
+};
+
+VIEWS.whScan = async (seq) => {
+  const o = await api('/warehouse/overview');
+  S.whUnits = o.units;
+  const targets = [...o.stores, ...(o.isManager ? [o.main] : [])];
+  let result = null;
+  const draw = () => {
+    const p = result && result.product;
+    paint(S.seq, `
+      <div class="page-head"><div><div class="eyebrow">Warehouse</div><h1>Scan a barcode</h1>
+        <div class="muted">Take a photo of a barcode to find out what the product is — then add it to a store.</div></div></div>
+      <div class="stack">
+        <div class="card scan-card">
+          <button class="scan-big" data-act="shoot">${icon('camera')}<b>Take a photo of the barcode</b><span class="small muted">Hold the phone close, barcode flat, good light</span></button>
+          <div class="row" style="margin-top:12px"><input class="input grow" id="sc-code" inputmode="numeric" placeholder="…or type the numbers under it" value="${esc(result ? result.barcode : '')}">
+            <button class="btn secondary" data-act="look">${icon('search')} Look up</button></div></div>
+        ${result ? `<div class="card">
+          <div class="photo-pick"><div class="thumb">${p && p.image ? `<img src="${esc(p.image)}" alt="">` : '📦'}</div>
+            <div class="grow"><h2>${p ? esc(p.name) : 'Unknown product'}</h2>
+              ${p ? `<div class="small muted">${productLine(p)}</div>` : '<div class="small muted">Not found in the free product databases. Add it with your own name and the app will remember it.</div>'}
+              <div class="tiny muted" style="margin-top:4px">Barcode ${esc(result.barcode)}${p ? ` · from ${esc(p.source)}` : ''}</div></div></div>
+          ${(result.inStores || []).length ? `<div class="banner ok" style="margin-top:12px">${icon('box')}<div>${result.inStores.map((x) => `You have <b>${fmtQ(x.quantity)} ${esc(x.unit)}</b> in ${esc(x.storeIcon)} <a href="#/warehouse/${x.kind === 'main' ? 'main' : `store/${x.storeId}`}">${esc(x.storeName)}</a>`).join('<br>')}</div></div>` : ''}
+          ${targets.length ? `<div class="field" style="margin-top:14px"><span class="label">Add it to</span><div class="chips">${targets.map((t) => `<button class="chip" data-act="addto" data-id="${t.id}">${esc(t.icon)} ${esc(t.name)}</button>`).join('')}</div></div>`
+            : o.hasHouse ? `<p class="small muted" style="margin-top:12px">Create a store in <a href="#/warehouse">My stores</a> to add items.</p>` : ''}
+        </div>` : ''}
+      </div>`);
+  };
+  if (seq !== S.seq) return;
+  draw();
+  S.actions.shoot = async () => {
+    try { const r = await scanFromCamera(); if (r) { result = r; draw(); } } catch (e) { fail(e); }
+  };
+  S.actions.look = async () => {
+    const code = $('#sc-code').value.trim();
+    if (!code) return;
+    try { result = await api(`/warehouse/lookup?barcode=${encodeURIComponent(code)}`); draw(); } catch (e) { fail(e); }
+  };
+  S.actions.addto = (el) => {
+    const t = targets.find((x) => x.id === Number(el.dataset.id));
+    const p = result.product;
+    itemEditor({ store: t, units: S.whUnits, onSaved: () => go(t.kind === 'main' ? '/warehouse/main' : `/warehouse/store/${t.id}`),
+      prefill: { barcode: result.barcode, name: p ? p.name + (p.size ? ` ${p.size}` : '') : '', image: p && p.image } });
+  };
 };
 
 /* ============================== boot ============================== */
