@@ -96,10 +96,32 @@ def store_stats(conn, store_ids, today):
     return stats
 
 
+UNDOABLE = ("dispensed", "used", "restocked", "added")
+
+
 def log_move(conn, item_id, delta, after, reason, user, note="", transfer_id=None):
-    conn.execute(
+    """Record a stock change; returns its id (used by Undo)."""
+    return conn.execute(
         "INSERT INTO stock_moves (item_id, delta, quantity_after, reason, note, transfer_id, user_id, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item_id, delta, after, reason, note[:200], transfer_id, user["id"], clock.iso_now()))
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        (item_id, delta, after, reason, note[:200], transfer_id, user["id"], clock.iso_now())).fetchone()["id"]
+
+
+def move_json(r):
+    undoable = (not r["undone"] and r["reason"] in UNDOABLE and not r["transfer_id"]
+                and not (r["reason"] == "added" and r["note"] == "new item"))
+    return {"id": r["id"], "itemId": r["item_id"], "delta": r["delta"], "after": r["quantity_after"],
+            "reason": r["reason"], "note": r["note"], "by": r["user_name"], "at": r["created_at"],
+            "undone": bool(r["undone"]), "undoable": undoable}
+
+
+def recent_moves(conn, store_id, limit=8):
+    """Latest everyday changes in a store (what Undo is for)."""
+    return [{**move_json(r), "name": r["item_name"], "unit": r["unit"]} for r in conn.execute(
+        "SELECT m.*, u.name AS user_name, i.name AS item_name, i.unit FROM stock_moves m "
+        "JOIN stock_items i ON i.id = m.item_id LEFT JOIN users u ON u.id = m.user_id "
+        "WHERE i.store_id = ? AND m.reason IN ('dispensed', 'used', 'restocked', 'added', 'undone') "
+        "ORDER BY m.id DESC LIMIT ?", (store_id, limit))]
 
 
 def delete_image_if_unused(conn, path):
@@ -207,7 +229,7 @@ def get_store_items(store_id):
     stats = store_stats(conn, [store_id], today())
     can_edit = s["kind"] == "house" or is_manager(user)
     return jsonify(store=store_json(s, stats), items=items, canEdit=can_edit, isManager=is_manager(user),
-                   units=UNITS)
+                   units=UNITS, recent=recent_moves(conn, store_id) if can_edit else [])
 
 
 # --- items -----------------------------------------------------------------------------------
@@ -300,9 +322,10 @@ def adjust_item(item_id):
                            "UPDATE stock_items SET quantity = GREATEST(quantity + ?, 0), updated_at = ?, updated_by = ? "
                            "WHERE id = ? RETURNING quantity",
                            (delta, clock.iso_now(), user["id"], item_id)).fetchone()
-        log_move(conn, item_id, delta, row["quantity"], "added" if delta > 0 else "used", user)
+        move_id = log_move(conn, item_id, delta, row["quantity"], "added" if delta > 0 else "used", user)
         bump(conn)
-    return jsonify(item_json(conn.execute("SELECT * FROM stock_items WHERE id = ?", (item_id,)).fetchone()))
+    return jsonify({**item_json(conn.execute("SELECT * FROM stock_items WHERE id = ?", (item_id,)).fetchone()),
+                    "moveId": move_id})
 
 
 @bp.post("/items/<int:item_id>/dispense")
@@ -324,9 +347,67 @@ def dispense_item(item_id):
         after = max(round(row["quantity"], 3), 0)
         if after != row["quantity"]:  # tidy floating-point leftovers like 0.30000000000000004
             conn.execute("UPDATE stock_items SET quantity = ? WHERE id = ?", (after, item_id))
-        log_move(conn, item_id, -qty, after, "dispensed", user, note)
+        move_id = log_move(conn, item_id, -qty, after, "dispensed", user, note)
         bump(conn)
-    return jsonify(item_json(conn.execute("SELECT * FROM stock_items WHERE id = ?", (item_id,)).fetchone()))
+    return jsonify({**item_json(conn.execute("SELECT * FROM stock_items WHERE id = ?", (item_id,)).fetchone()),
+                    "moveId": move_id})
+
+
+@bp.post("/items/<int:item_id>/restock")
+@require_login()
+def restock_item(item_id):
+    """Add a number of units to an existing item (e.g. after shopping)."""
+    user, conn = current_user(), get_db()
+    get_item(conn, item_id, user, write=True)
+    data = api.body()
+    qty = number(data.get("quantity"), "How many", 0.001)
+    note = api.text(data.get("note"), 200, "Note")
+    expiry = data.get("expiry") or None
+    if expiry:
+        try:
+            expiry = date.fromisoformat(str(expiry)).isoformat()
+        except ValueError:
+            raise ApiError(400, "Expiry must be a date.")
+    with transaction(conn):
+        if expiry:
+            conn.execute("UPDATE stock_items SET expiry = ? WHERE id = ?", (expiry, item_id))
+        row = conn.execute("UPDATE stock_items SET quantity = quantity + ?, updated_at = ?, updated_by = ? "
+                           "WHERE id = ? RETURNING quantity", (qty, clock.iso_now(), user["id"], item_id)).fetchone()
+        move_id = log_move(conn, item_id, qty, round(row["quantity"], 3), "restocked", user, note)
+        bump(conn)
+    return jsonify({**item_json(conn.execute("SELECT * FROM stock_items WHERE id = ?", (item_id,)).fetchone()),
+                    "moveId": move_id})
+
+
+@bp.post("/moves/<int:move_id>/undo")
+@require_login()
+def undo_move(move_id):
+    """Reverse one everyday change (dispense, -/+ button, add items), exactly once."""
+    user, conn = current_user(), get_db()
+    m = conn.execute("SELECT m.*, NULL AS user_name FROM stock_moves m WHERE m.id = ?", (move_id,)).fetchone()
+    if not m or not m["item_id"]:
+        raise ApiError(404, "That change can't be found.")
+    it, _ = get_item(conn, m["item_id"], user, write=True)
+    if not move_json(m)["undoable"]:
+        raise ApiError(409, "That change was already undone." if m["undone"] else "That change can't be undone.")
+    with transaction(conn):
+        claimed = conn.execute("UPDATE stock_moves SET undone = 1 WHERE id = ? AND undone = 0 RETURNING id",
+                               (move_id,)).fetchone()
+        if not claimed:
+            raise ApiError(409, "That change was already undone.")
+        row = conn.execute("UPDATE stock_items SET quantity = quantity - ?, updated_at = ?, updated_by = ? "
+                           "WHERE id = ? AND quantity - ? >= -0.0005 RETURNING quantity",
+                           (m["delta"], clock.iso_now(), user["id"], it["id"], m["delta"])).fetchone()
+        if not row:
+            raise ApiError(409, f"Can't undo: only {fmt(it['quantity'])} {it['unit']} of {it['name']} left, "
+                                "so some of it was already used.")
+        after = max(round(row["quantity"], 3), 0)
+        conn.execute("UPDATE stock_items SET quantity = ? WHERE id = ?", (after, it["id"]))
+        verb = {"dispensed": "dispense", "used": "use", "restocked": "add", "added": "add"}[m["reason"]]
+        log_move(conn, it["id"], -m["delta"], after, "undone", user,
+                 f"undid {verb} of {fmt(abs(m['delta']))} {it['unit']}")
+        bump(conn)
+    return jsonify(item_json(conn.execute("SELECT * FROM stock_items WHERE id = ?", (it["id"],)).fetchone()))
 
 
 @bp.delete("/items/<int:item_id>")
@@ -349,8 +430,7 @@ def item_history(item_id):
     rows = conn.execute(
         "SELECT m.*, u.name AS user_name FROM stock_moves m LEFT JOIN users u ON u.id = m.user_id "
         "WHERE m.item_id = ? ORDER BY m.id DESC LIMIT 60", (item_id,))
-    return jsonify(moves=[{"delta": r["delta"], "after": r["quantity_after"], "reason": r["reason"], "note": r["note"],
-                           "by": r["user_name"], "at": r["created_at"]} for r in rows])
+    return jsonify(moves=[move_json(r) for r in rows])
 
 
 # --- transfer requests ---------------------------------------------------------------------------

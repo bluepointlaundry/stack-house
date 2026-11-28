@@ -174,7 +174,8 @@ CREATE TABLE IF NOT EXISTS stock_moves (
     note           TEXT NOT NULL DEFAULT '',
     transfer_id    BIGINT,
     user_id        BIGINT REFERENCES users(id) ON DELETE SET NULL,
-    created_at     TEXT NOT NULL
+    created_at     TEXT NOT NULL,
+    undone         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS stock_moves_by_item ON stock_moves (item_id, id);
 
@@ -440,6 +441,7 @@ def _migrate(conn):
     """Bring databases created by older versions up to date."""
     _add_column(conn, "dishes", "sort_order", "INTEGER NOT NULL DEFAULT 0")
     _add_column(conn, "users", "warehouse_manager", "INTEGER NOT NULL DEFAULT 0")
+    _add_column(conn, "stock_moves", "undone", "INTEGER NOT NULL DEFAULT 0")
 
 
 def _seed(conn):

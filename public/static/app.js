@@ -125,14 +125,18 @@ const houseQuery = () => (S.actHouse && S.actHouse !== S.user.houseId ? `?houseI
 
 /* ============================== ui helpers ============================== */
 let toastTimer;
-function toast(msg, { error = false, onClick } = {}) {
+function toast(msg, { error = false, onClick, action } = {}) {
   const t = $('#toast');
-  t.textContent = msg;
-  t.className = 'toast' + (error ? ' error' : '');
+  t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button class="toast-btn">${esc(action.label)}</button>` : ''}`;
+  t.className = 'toast' + (error ? ' error' : '') + (action ? ' has-action' : '');
   t.hidden = false;
-  t.onclick = () => { t.hidden = true; if (onClick) onClick(); };
+  t.onclick = (e) => {
+    t.hidden = true;
+    if (action && e.target.closest('.toast-btn')) action.fn();
+    else if (onClick) onClick();
+  };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, error ? 6000 : 4000);
+  toastTimer = setTimeout(() => { t.hidden = true; }, action ? 9000 : error ? 6000 : 4000);
 }
 const fail = (e) => toast(e.message || String(e), { error: true });
 
@@ -1868,7 +1872,7 @@ function productLine(p) {
 }
 
 /* item editor: create (store given) or edit (item given) */
-function itemEditor({ item = null, store, units, prefill = {}, onSaved }) {
+function itemEditor({ item = null, store, units, prefill = {}, existing = [], onSaved }) {
   const st = {
     name: item ? item.name : prefill.name || '', barcode: item ? item.barcode || '' : prefill.barcode || '',
     unit: item ? item.unit : 'pcs', quantity: item ? fmtQ(item.quantity) : '1', minQuantity: item ? fmtQ(item.minQuantity) : '',
@@ -1916,22 +1920,35 @@ function itemEditor({ item = null, store, units, prefill = {}, onSaved }) {
         try { st.image = await resizeImage(f); draw(); } catch (e) { fail(e); }
       },
       rmphoto: () => { keep(); st.image = null; st.productImage = null; draw(); },
-      history: async () => {
-        try {
-          const { moves } = await api(`/warehouse/items/${item.id}/history`);
-          openSheet({ title: `History · ${item.name}`, cls: 'small', body: moves.length ? `<div class="list">${moves.map((m) => `
-            <div class="list-item"><span class="pill ${m.delta > 0 ? 'ok' : m.delta < 0 ? 'warn' : ''}">${m.delta > 0 ? '+' : ''}${fmtQ(m.delta)}</span>
-              <div class="grow"><b>${esc(m.reason)}</b>${m.note ? ` <span class="muted small">${esc(m.note)}</span>` : ''}
-              <div class="tiny muted">${esc(m.by || '—')} · ${esc(ago(m.at))} · then ${fmtQ(m.after)}</div></div></div>`).join('')}</div>`
-            : '<p class="muted">No changes yet.</p>' });
-        } catch (e) { fail(e); }
-      },
+      history: () => historySheet(item, onSaved),
       save: async (el, _e, s) => {
         keep();
         const body = { name: st.name, barcode: st.barcode || null, unit: st.unit, quantity: st.quantity || 0,
           minQuantity: st.minQuantity || 0, expiry: st.expiry || null, notes: st.notes };
         if (st.image !== undefined) body.image = st.image;
         else if (!item && st.productImage) body.useProductImage = true;
+        if (!item) {
+          // already in this store? offer to add to it instead of making a second one
+          const same = existing.find((x) => (st.barcode && x.barcode === st.barcode)
+            || (x.name.toLowerCase() === st.name.toLowerCase() && x.unit === st.unit));
+          if (same) {
+            const pick = await choose({ title: `${same.name} is already in ${store.name}`,
+              message: `There are ${fmtQ(same.quantity)} ${same.unit} now. Add ${fmtQ(Number(st.quantity) || 0)} ${st.unit} to it?`,
+              options: [{ label: 'Keep separate', value: 'new', cls: 'secondary' }, { label: 'Add to existing', value: 'add' }] });
+            if (pick === null) return;
+            if (pick === 'add') {
+              const q = Number(st.quantity) || 0;
+              if (!(q > 0)) { $('#ie-err', s.el).textContent = 'Enter how many you are adding.'; return; }
+              try {
+                const r = await api(`/warehouse/items/${same.id}/restock`, { method: 'POST', body: { quantity: q, expiry: st.expiry || null } });
+                s.close();
+                toast(`Added ${fmtQ(q)} ${same.unit} to ${same.name} — now ${fmtQ(r.quantity)}`, { action: { label: 'Undo', fn: () => undoMove(r.moveId, onSaved) } });
+                onSaved();
+              } catch (e) { $('#ie-err', s.el).textContent = e.message; }
+              return;
+            }
+          }
+        }
         busy(el, true);
         try {
           await api(item ? `/warehouse/items/${item.id}` : `/warehouse/stores/${store.id}/items`, { method: item ? 'PUT' : 'POST', body });
@@ -1979,6 +1996,127 @@ function itemEditor({ item = null, store, units, prefill = {}, onSaved }) {
   }
   draw();
   setTimeout(() => { if (!item && !st.name) { const n = $('#ie-name', sheet.el); if (n) n.focus(); } }, 60);
+}
+
+
+function choose({ title, message, options }) {
+  return new Promise((resolve) => {
+    let picked = false;
+    openSheet({
+      title, cls: 'small', body: `<p>${esc(message)}</p>`,
+      foot: options.map((o, i) => `<button class="btn ${o.cls || ''}" data-sact="pick" data-i="${i}">${esc(o.label)}</button>`).join(''),
+      onClose: () => { if (!picked) resolve(null); },
+      actions: { pick: (el, _e, s) => { picked = true; s.close(); resolve(options[Number(el.dataset.i)].value); } },
+    });
+  });
+}
+
+async function undoMove(id, after) {
+  try {
+    const it = await api(`/warehouse/moves/${id}/undo`, { method: 'POST', body: {} });
+    toast(`Undone — ${it.name} is back to ${fmtQ(it.quantity)} ${it.unit}`);
+    if (after) after();
+  } catch (e) { fail(e); }
+}
+
+const MOVE_TEXT = { dispensed: 'dispensed', used: 'used', restocked: 'added', added: 'added', undone: 'undo',
+  counted: 'quantity changed', sent: 'sent', received: 'received' };
+function movesHtml(moves, { attr = 'data-act', names = false } = {}) {
+  if (!moves.length) return '<p class="muted">No changes yet.</p>';
+  return `<div class="list">${moves.map((m) => `<div class="list-item ${m.undone ? 'undone' : ''}">
+      <span class="pill ${m.reason === 'undone' ? 'info' : m.delta > 0 ? 'ok' : m.delta < 0 ? 'warn' : ''}">${m.delta > 0 ? '+' : ''}${fmtQ(m.delta)}${m.unit ? ` ${esc(m.unit)}` : ''}</span>
+      <div class="grow">${names ? `<b>${esc(m.name)}</b> ` : ''}<span class="${names ? 'small muted' : ''}">${names ? '' : '<b>'}${esc(MOVE_TEXT[m.reason] || m.reason)}${names ? '' : '</b>'}</span>${m.note ? ` <span class="small muted">· ${esc(m.note)}</span>` : ''}
+        <div class="tiny muted">${esc(m.by || '—')} · ${esc(ago(m.at))}${names ? '' : ` · then ${fmtQ(m.after)}`}${m.undone ? ' · undone' : ''}</div></div>
+      ${m.undoable ? `<button class="btn sm secondary" ${attr}="undo" data-id="${m.id}">Undo</button>` : ''}</div>`).join('')}</div>`;
+}
+const recentHtml = (recent) => (recent && recent.length
+  ? `<div class="section-title"><h2>Recent changes</h2><span class="count">tap Undo to fix a mistake</span></div><div class="card">${movesHtml(recent, { names: true })}</div>` : '');
+
+function historySheet(item, onChanged) {
+  const sheet = openSheet({ title: `History · ${item.name}`, cls: 'small', body: '<div class="loading"><span class="spinner"></span></div>',
+    actions: { undo: (el) => undoMove(Number(el.dataset.id), () => { load(); if (onChanged) onChanged(); }) } });
+  async function load() {
+    try { sheet.body(movesHtml((await api(`/warehouse/items/${item.id}/history`)).moves, { attr: 'data-sact' })); }
+    catch (e) { sheet.body(`<p class="err">${esc(e.message)}</p>`); }
+  }
+  load();
+}
+
+/* Add items (mode 'add') or take some out (mode 'out') of one item */
+function amountSheet({ item, store, mode, onDone }) {
+  const add = mode === 'add';
+  let qty = add ? '1' : fmtQ(Math.min(1, item.quantity));
+  const n = () => Number(String(qty).replace(',', '.'));
+  const label = () => `${icon(add ? 'plus' : 'out')} ${add ? 'Add' : 'Dispense'}${n() > 0 ? ` ${fmtQ(n())} ${esc(item.unit)}` : ''}`;
+  const sheet = openSheet({
+    title: add ? `Add ${item.name}` : `Dispense ${item.name}`,
+    cls: 'small',
+    body: '',
+    foot: `<button class="btn secondary" data-sact="close">Cancel</button><button class="btn ${add ? 'ok' : ''}" data-sact="go" id="am-go">${label()}</button>`,
+    actions: {
+      inc: () => set(n() + 1),
+      dec: () => { if (n() > 1) set(n() - 1); },
+      pick: (el) => set(Number(el.dataset.v)),
+      go: async (el, _e, s) => {
+        const q = n();
+        if (!(q > 0)) { $('#am-err', s.el).textContent = add ? 'Enter how many you are adding.' : 'Enter how many you are taking out.'; return; }
+        if (!add && q > item.quantity + 0.0005) { $('#am-err', s.el).textContent = `Only ${fmtQ(item.quantity)} ${item.unit} left.`; return; }
+        busy(el, true, add ? 'Adding…' : 'Dispensing…');
+        try {
+          const body = { quantity: q, note: $('#am-note', s.el).value };
+          if (add) body.expiry = $('#am-exp', s.el).value || null;
+          const r = await api(`/warehouse/items/${item.id}/${add ? 'restock' : 'dispense'}`, { method: 'POST', body });
+          s.close();
+          toast(add ? `Added ${fmtQ(q)} ${item.unit} to ${item.name} — now ${fmtQ(r.quantity)}`
+            : `Dispensed ${fmtQ(q)} ${item.unit} of ${item.name} — ${fmtQ(r.quantity)} left${r.low ? ' (running low)' : ''}`,
+          { action: { label: 'Undo', fn: () => undoMove(r.moveId, onDone) } });
+          if (onDone) onDone();
+        } catch (e) { busy(el, false); $('#am-err', s.el).textContent = e.message; }
+      },
+    },
+  });
+  function set(v) {
+    qty = fmtQ(Math.max(0, add ? v : Math.min(item.quantity, v)));
+    $('#am-q', sheet.el).value = qty;
+    $('#am-go', sheet.el).innerHTML = label();
+  }
+  const quick = add ? [1, 2, 5, 10] : [1, 2, 5].filter((x) => x < item.quantity);
+  sheet.body(`<div class="center"><div class="small muted">${add ? 'How many are you adding?' : 'How many are you taking out?'}</div>
+      <div class="tiny muted">Now ${fmtQ(item.quantity)} ${esc(item.unit)} in ${esc(store.icon)} ${esc(store.name)}</div></div>
+    <div class="dispense-qty">
+      <button class="icon-btn big-step" data-sact="dec" aria-label="Fewer">${icon('minus')}</button>
+      <div class="dq-box"><input class="input" id="am-q" type="number" inputmode="decimal" step="any" min="0" value="${esc(qty)}" aria-label="How many"><span>${esc(item.unit)}</span></div>
+      <button class="icon-btn big-step" data-sact="inc" aria-label="More">${icon('plus')}</button></div>
+    <div class="chips" style="justify-content:center">${quick.map((x) => `<button class="chip" data-sact="pick" data-v="${x}">${add ? '+' : ''}${x}</button>`).join('')}
+      ${add ? '' : `<button class="chip" data-sact="pick" data-v="${item.quantity}">All (${fmtQ(item.quantity)})</button>`}</div>
+    <div class="field"><label for="am-note">${add ? 'Note (optional)' : "What's it for? (optional)"}</label>
+      <input class="input" id="am-note" maxlength="200" placeholder="${add ? 'e.g. bought at Lulu' : 'e.g. Friday dinner'}"></div>
+    ${add ? '<div class="field"><label for="am-exp">New expiry date (optional)</label><input class="input" id="am-exp" type="date"></div>' : ''}
+    <div class="err" id="am-err"></div>`);
+  sheet.el.addEventListener('input', (e) => { if (e.target.id === 'am-q') { qty = e.target.value; $('#am-go', sheet.el).innerHTML = label(); } });
+}
+
+/* tapping an item: what do you want to do with it? */
+function itemMenu({ item, store, units, existing, onChanged }) {
+  openSheet({
+    title: item.name,
+    cls: 'small',
+    body: `<div class="photo-pick">${itemThumb(item)}<div class="grow"><div class="big-q">${fmtQ(item.quantity)} <span>${esc(item.unit)}</span></div>
+        <div class="small muted">in ${esc(store.icon)} ${esc(store.name)}</div>
+        <div class="row wrap" style="gap:6px;margin-top:4px">${item.low ? '<span class="pill warn">Low</span>' : ''}${expiryPill(item.expiry)}</div></div></div>
+      <div class="menu-grid">
+        <button class="menu-btn add" data-sact="add">${icon('plus')}<b>Add items</b><span>Bought more</span></button>
+        <button class="menu-btn out" data-sact="out" ${item.quantity > 0 ? '' : 'disabled'}>${icon('out')}<b>Dispense</b><span>Take some out</span></button>
+        <button class="menu-btn" data-sact="edit">${icon('edit')}<b>Edit details</b><span>Name, unit, photo…</span></button>
+        <button class="menu-btn" data-sact="hist">${icon('history')}<b>History</b><span>Changes &amp; undo</span></button>
+      </div>`,
+    actions: {
+      add: (_el, _e, s) => { s.close(); amountSheet({ item, store, mode: 'add', onDone: onChanged }); },
+      out: (_el, _e, s) => { s.close(); amountSheet({ item, store, mode: 'out', onDone: onChanged }); },
+      edit: (_el, _e, s) => { s.close(); itemEditor({ item, store, units, existing, onSaved: onChanged }); },
+      hist: (_el, _e, s) => { s.close(); historySheet(item, onChanged); },
+    },
+  });
 }
 
 function storeEditor(store, onSaved) {
@@ -2079,6 +2217,7 @@ function storeView(isMain) {
         .map(([k, l]) => `<button class="chip ${filter === k ? 'active' : ''}" data-act="filter" data-f="${k}">${l}</button>`).join('');
       $('#wh-list').innerHTML = list.length ? list.map(row).join('')
         : `<div class="empty"><div class="em">${q || filter !== 'all' ? '🔎' : '📦'}</div><p>${q || filter !== 'all' ? 'Nothing matches.' : data.canEdit ? 'No items yet. Tap “Add item”, or scan a barcode.' : 'The main warehouse is empty for now.'}</p></div>`;
+      $('#wh-recent').innerHTML = recentHtml(data.recent);
       const n = Object.keys(S.whCart).length;
       const bar = $('#cart-bar');
       if (bar) {
@@ -2098,6 +2237,7 @@ function storeView(isMain) {
           <a class="btn" href="#/warehouse/dispense/${st.id}">${icon('out')} Dispense</a>` : ''}</div>
       <div class="chips" id="wh-filters"></div>
       <div class="card" style="margin-top:6px"><div id="wh-list"></div></div>
+      <div id="wh-recent"></div>
       ${isMain ? '<div class="save-bar" id="cart-bar" hidden></div>' : ''}`)) return;
     draw();
 
@@ -2109,26 +2249,26 @@ function storeView(isMain) {
     const find = (el) => data.items.find((x) => x.id === Number(el.dataset.id));
     S.actions.filter = (el) => { filter = el.dataset.f; draw(); };
     S.inputs.q = (el) => { q = el.value.trim().toLowerCase(); draw(); };
-    S.actions.add = () => itemEditor({ store: st, units: S.whUnits, onSaved: reload });
+    S.actions.add = () => itemEditor({ store: st, units: S.whUnits, existing: data.items, onSaved: reload });
+    S.actions.undo = (el) => undoMove(Number(el.dataset.id), reload);
     S.actions.scanadd = async () => {
       try {
         const r = await scanFromCamera();
         if (!r) return;
         const here = (r.inStores || []).find((x) => x.storeId === st.id);
-        if (here) {
+        if (here) {  // already in this store: add to it
           const it = data.items.find((x) => x.id === here.itemId);
-          toast(`${here.name} is already here — update its quantity.`);
-          if (it) itemEditor({ item: it, store: st, units: S.whUnits, onSaved: reload });
+          if (it) amountSheet({ item: it, store: st, mode: 'add', onDone: reload });
           return;
         }
-        itemEditor({ store: st, units: S.whUnits, onSaved: reload,
+        itemEditor({ store: st, units: S.whUnits, existing: data.items, onSaved: reload,
           prefill: { barcode: r.barcode, name: r.product ? r.product.name + (r.product.size ? ` ${r.product.size}` : '') : '', image: r.product && r.product.image } });
         if (!r.product) toast('Barcode read — type the item name.');
       } catch (e) { fail(e); }
     };
     S.actions.item = (el) => {
       const it = find(el);
-      if (data.canEdit) itemEditor({ item: it, store: st, units: S.whUnits, onSaved: reload });
+      if (data.canEdit) itemMenu({ item: it, store: st, units: S.whUnits, existing: data.items, onChanged: reload });
       else openSheet({ title: it.name, cls: 'small', body: `<div class="photo-pick">${itemThumb(it)}<div><b>${fmtQ(it.quantity)} ${esc(it.unit)}</b> in the main warehouse
           ${it.barcode ? `<div class="tiny muted">Barcode ${esc(it.barcode)}</div>` : ''}${it.notes ? `<div class="small muted">${esc(it.notes)}</div>` : ''}</div></div>` });
     };
@@ -2136,8 +2276,12 @@ function storeView(isMain) {
       const it = find(el);
       const d = Number(el.dataset.d);
       if (d < 0 && it.quantity <= 0) return;
-      try { Object.assign(it, await api(`/warehouse/items/${it.id}/adjust`, { method: 'POST', body: { delta: d } })); draw(); }
-      catch (e) { fail(e); }
+      try {
+        const r = await api(`/warehouse/items/${it.id}/adjust`, { method: 'POST', body: { delta: d } });
+        Object.assign(it, r);
+        draw();
+        toast(`${d > 0 ? 'Added' : 'Took out'} 1 ${it.unit} of ${it.name} — now ${fmtQ(r.quantity)}`, { action: { label: 'Undo', fn: () => undoMove(r.moveId, reload) } });
+      } catch (e) { fail(e); }
     };
     S.actions.cadd = (el) => { S.whCart[Number(el.dataset.id)] = Math.min(1, find(el).quantity) || 1; draw(); };
     S.actions.cinc = (el) => { const it = find(el); S.whCart[it.id] = Math.min(it.quantity, (S.whCart[it.id] || 0) + 1); draw(); };
@@ -2286,6 +2430,7 @@ VIEWS.whDispense = async (seq, storeId) => {
     const d = await api(`/warehouse/stores/${id}`);
     W.store = d.store;
     W.items = d.items;
+    W.recent = d.recent;
     W.item = null;
     W.q = '';
   };
@@ -2318,7 +2463,8 @@ VIEWS.whDispense = async (seq, storeId) => {
             ${itemThumb(it)}<div class="grow"><div class="pk-name">${esc(it.name)}</div>
               <div class="row wrap" style="gap:6px;margin-top:3px">${it.low ? '<span class="pill warn">Low</span>' : ''}${expiryPill(it.expiry)}${it.quantity > 0 ? '' : '<span class="pill">Out</span>'}</div></div>
             <div class="wh-avail"><b>${fmtQ(it.quantity)}</b> <span class="small muted">${esc(it.unit)}</span></div></button>`).join('')
-          : `<div class="empty"><div class="em">📦</div><p>${W.q ? 'Nothing matches.' : 'This store is empty.'}</p></div>`}</div>`;
+          : `<div class="empty"><div class="em">📦</div><p>${W.q ? 'Nothing matches.' : 'This store is empty.'}</p></div>`}</div>
+        ${recentHtml(W.recent)}`;
     } else {
       const it = W.item;
       body = `${step(3, 'How many are you taking out?')}
@@ -2382,6 +2528,7 @@ VIEWS.whDispense = async (seq, storeId) => {
   S.inputs.dq = (el) => { W.qty = el.value; $('#dbtn').innerHTML = btnLabel(); };
   S.inputs.dn = (el) => { W.note = el.value; };
   S.actions.back = () => { W.item = null; draw(); };
+  S.actions.undo = (el) => undoMove(Number(el.dataset.id), async () => { await openStore(W.store.id); draw(); });
   S.actions.go = async (el) => {
     const n = qtyNum();
     const it = W.item;
@@ -2391,9 +2538,10 @@ VIEWS.whDispense = async (seq, storeId) => {
     try {
       const updated = await api(`/warehouse/items/${it.id}/dispense`, { method: 'POST', body: { quantity: n, note: W.note } });
       Object.assign(it, updated);
-      toast(`Dispensed ${fmtQ(n)} ${it.unit} of ${it.name} — ${fmtQ(updated.quantity)} left${updated.low ? ' (running low)' : ''}`);
-      W.item = null;
-      draw();
+      const refreshList = async () => { await openStore(W.store.id); draw(); };
+      toast(`Dispensed ${fmtQ(n)} ${it.unit} of ${it.name} — ${fmtQ(updated.quantity)} left${updated.low ? ' (running low)' : ''}`,
+        { action: { label: 'Undo', fn: () => undoMove(updated.moveId, refreshList) } });
+      await refreshList();
       window.scrollTo(0, 0);
     } catch (e) { busy(el, false); $('#d-err').textContent = e.message; }
   };
@@ -2440,7 +2588,13 @@ VIEWS.whScan = async (seq) => {
   S.actions.addto = (el) => {
     const t = targets.find((x) => x.id === Number(el.dataset.id));
     const p = result.product;
-    itemEditor({ store: t, units: S.whUnits, onSaved: () => go(t.kind === 'main' ? '/warehouse/main' : `/warehouse/store/${t.id}`),
+    const there = (result.inStores || []).find((x) => x.storeId === t.id);
+    const back = () => go(t.kind === 'main' ? '/warehouse/main' : `/warehouse/store/${t.id}`);
+    if (there) {  // already in that store: add to it
+      amountSheet({ item: { id: there.itemId, name: there.name, unit: there.unit, quantity: there.quantity }, store: t, mode: 'add', onDone: back });
+      return;
+    }
+    itemEditor({ store: t, units: S.whUnits, onSaved: back,
       prefill: { barcode: result.barcode, name: p ? p.name + (p.size ? ` ${p.size}` : '') : '', image: p && p.image } });
   };
 };

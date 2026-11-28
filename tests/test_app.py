@@ -405,6 +405,37 @@ class StackHouseTest(unittest.TestCase):
         self.assertEqual(self.wh(self.salem, "post", f"/items/{oil['id']}/dispense", quantity=1).status_code, 403)
         self.assertEqual(self.wh(self.admin, "post", f"/items/{oil['id']}/dispense", quantity=1).json["quantity"], 2)
 
+    def test_restock_and_undo(self):
+        sid = self.wh(self.salem, "post", "/stores", name="Pantry").json["id"]
+        rice = self.wh(self.salem, "post", f"/stores/{sid}/items", name="Rice", unit="kg", quantity=2).json
+        r = self.wh(self.salem, "post", f"/items/{rice['id']}/restock", quantity=5, note="bought at Lulu", expiry="2027-03-01")
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual((r.json["quantity"], r.json["expiry"]), (7, "2027-03-01"))
+        restock_move = r.json["moveId"]
+        d = self.wh(self.salem, "post", f"/items/{rice['id']}/dispense", quantity=3).json
+        self.assertEqual(d["quantity"], 4)
+        # oops, that dispense was a mistake
+        u = self.wh(self.salem, "post", f"/moves/{d['moveId']}/undo")
+        self.assertEqual((u.status_code, u.json["quantity"]), (200, 7))
+        self.assertEqual(self.wh(self.salem, "post", f"/moves/{d['moveId']}/undo").status_code, 409)  # only once
+        self.assertEqual(self.wh(self.ayman, "post", f"/moves/{d['moveId']}/undo").status_code, 404)  # other family
+        # undoing the restock after most of it was used is refused
+        self.wh(self.salem, "post", f"/items/{rice['id']}/dispense", quantity=6)
+        bad = self.wh(self.salem, "post", f"/moves/{restock_move}/undo")
+        self.assertEqual(bad.status_code, 409)
+        self.assertIn("already used", bad.json["error"])
+        # the -/+ buttons can be undone too
+        minus = self.wh(self.salem, "post", f"/items/{rice['id']}/adjust", delta=-1).json
+        self.assertEqual(self.wh(self.salem, "post", f"/moves/{minus['moveId']}/undo").json["quantity"], 1)
+        moves = self.wh(self.salem, "get", f"/items/{rice['id']}/history").json["moves"]
+        self.assertEqual(moves[0]["reason"], "undone")
+        self.assertTrue(moves[1]["undone"] and not moves[1]["undoable"])
+        creation = moves[-1]
+        self.assertEqual((creation["reason"], creation["undoable"]), ("added", False))  # creating an item isn't undone
+        recent = self.wh(self.salem, "get", f"/stores/{sid}").json["recent"]
+        self.assertEqual(recent[0]["reason"], "undone")
+        self.assertEqual(recent[0]["name"], "Rice")
+
     def test_main_warehouse_permissions(self):
         main = self.wh(self.salem, "get", "/overview").json["main"]
         self.assertEqual(self.wh(self.salem, "get", f"/stores/{main['id']}").status_code, 200)  # everyone can look
