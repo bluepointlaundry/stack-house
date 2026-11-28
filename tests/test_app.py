@@ -382,6 +382,29 @@ class StackHouseTest(unittest.TestCase):
         # the family named this barcode: the app now recognises it for everyone
         self.assertEqual(self.salem.get("/api/warehouse/lookup?barcode=6281007031219").json["product"]["name"], "Milk")
 
+    def test_dispense(self):
+        sid = self.wh(self.salem, "post", "/stores", name="Pantry").json["id"]
+        rice = self.wh(self.salem, "post", f"/stores/{sid}/items", name="Rice", unit="kg", quantity=5, minQuantity=2).json
+        r = self.wh(self.salem, "post", f"/items/{rice['id']}/dispense", quantity=1.2, note="Friday dinner")
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual((r.json["quantity"], r.json["low"]), (3.8, False))
+        r = self.wh(self.salem, "post", f"/items/{rice['id']}/dispense", quantity=2)
+        self.assertEqual((r.json["quantity"], r.json["low"]), (1.8, True))
+        too_many = self.wh(self.salem, "post", f"/items/{rice['id']}/dispense", quantity=2)
+        self.assertEqual(too_many.status_code, 409)
+        self.assertIn("Only 1.8 kg of Rice left", too_many.json["error"])
+        self.assertEqual(self.wh(self.salem, "post", f"/items/{rice['id']}/dispense", quantity=0).status_code, 400)
+        self.assertEqual(self.wh(self.ayman, "post", f"/items/{rice['id']}/dispense", quantity=1).status_code, 404)
+        self.assertEqual(self.wh(self.salem, "post", f"/items/{rice['id']}/dispense", quantity=1.8).json["quantity"], 0)
+        moves = self.wh(self.salem, "get", f"/items/{rice['id']}/history").json["moves"]
+        self.assertEqual([(m["reason"], m["delta"]) for m in moves[:3]], [("dispensed", -1.8), ("dispensed", -2), ("dispensed", -1.2)])
+        self.assertEqual(moves[2]["note"], "Friday dinner")
+        # main warehouse: managers only
+        main = self.wh(self.admin, "get", "/overview").json["main"]
+        oil = self.wh(self.admin, "post", f"/stores/{main['id']}/items", name="Oil", quantity=3).json
+        self.assertEqual(self.wh(self.salem, "post", f"/items/{oil['id']}/dispense", quantity=1).status_code, 403)
+        self.assertEqual(self.wh(self.admin, "post", f"/items/{oil['id']}/dispense", quantity=1).json["quantity"], 2)
+
     def test_main_warehouse_permissions(self):
         main = self.wh(self.salem, "get", "/overview").json["main"]
         self.assertEqual(self.wh(self.salem, "get", f"/stores/{main['id']}").status_code, 200)  # everyone can look

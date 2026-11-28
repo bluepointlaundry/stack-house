@@ -305,6 +305,30 @@ def adjust_item(item_id):
     return jsonify(item_json(conn.execute("SELECT * FROM stock_items WHERE id = ?", (item_id,)).fetchone()))
 
 
+@bp.post("/items/<int:item_id>/dispense")
+@require_login()
+def dispense_item(item_id):
+    """Take a number of units out of a store (never more than are there)."""
+    user, conn = current_user(), get_db()
+    it, _ = get_item(conn, item_id, user, write=True)
+    data = api.body()
+    qty = number(data.get("quantity"), "How many", 0.001)
+    note = api.text(data.get("note"), 200, "Note")
+    with transaction(conn):
+        row = conn.execute("UPDATE stock_items SET quantity = quantity - ?, updated_at = ?, updated_by = ? "
+                           "WHERE id = ? AND quantity >= ? RETURNING quantity",
+                           (qty, clock.iso_now(), user["id"], item_id, qty - 0.0005)).fetchone()
+        if not row:
+            left = conn.execute("SELECT quantity FROM stock_items WHERE id = ?", (item_id,)).fetchone()["quantity"]
+            raise ApiError(409, f"Only {fmt(left)} {it['unit']} of {it['name']} left.")
+        after = max(round(row["quantity"], 3), 0)
+        if after != row["quantity"]:  # tidy floating-point leftovers like 0.30000000000000004
+            conn.execute("UPDATE stock_items SET quantity = ? WHERE id = ?", (after, item_id))
+        log_move(conn, item_id, -qty, after, "dispensed", user, note)
+        bump(conn)
+    return jsonify(item_json(conn.execute("SELECT * FROM stock_items WHERE id = ?", (item_id,)).fetchone()))
+
+
 @bp.delete("/items/<int:item_id>")
 @require_login()
 def delete_item(item_id):

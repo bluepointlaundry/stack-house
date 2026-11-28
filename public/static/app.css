@@ -565,6 +565,24 @@ details.orders-by-house summary { cursor: pointer; font-weight: 600; padding: 6p
 .scan-big svg.i { width: 44px; height: 44px; color: var(--accent); stroke-width: 1.6; }
 .scan-big b { font-size: 1.05rem; }
 
+/* dispense */
+button.store-tile { width: 100%; border: 0; text-align: left; font: inherit; cursor: pointer; }
+.step-note { display: flex; align-items: center; gap: 10px; margin: 2px 2px 12px; font-weight: 600; }
+.step-dot {
+  width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: .85rem; color: #fff;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 75%, white), var(--accent)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45);
+}
+.wh-row.pick { width: 100%; border: 0; background: none; text-align: left; font: inherit; color: inherit; cursor: pointer; border-radius: 14px; transition: background .15s; }
+.wh-row.pick:hover { background: var(--surface-2); }
+.wh-row.pick:disabled { opacity: .45; cursor: default; }
+.dispense-card { gap: 18px; }
+.dispense-qty { display: flex; align-items: center; justify-content: center; gap: 14px; }
+.big-step { width: 58px; height: 58px; background: var(--glass-strong); box-shadow: var(--inner), 0 4px 14px -6px rgba(0, 0, 0, .3); color: var(--accent); }
+.big-step svg.i { width: 26px; height: 26px; stroke-width: 2.4; }
+.dq-box { display: grid; justify-items: center; gap: 2px; }
+.dq-box .input { width: 130px; text-align: center; font-size: 2rem; font-weight: 750; min-height: 64px; border-radius: 20px; }
+.dq-box span { font-size: .85rem; color: var(--muted); font-weight: 600; }
+
 /* live barcode scanner */
 .sheet.scanner { max-width: 560px; }
 .sheet.scanner .sheet-foot { flex-wrap: wrap; justify-content: center; }

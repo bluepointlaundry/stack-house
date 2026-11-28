@@ -25,6 +25,7 @@ const ICONS = {
   inbox: '<path d="M4 13 6.5 5h11L20 13v6H4z"/><path d="M4 13h4.5l1.5 2h4l1.5-2H20"/>',
   scan: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M8 8v8M11 8v8M14 8v8M17 8v8"/>',
   chevR: '<path d="m9 6 6 6-6 6"/>',
+  out: '<path d="M4 14v4.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V14"/><path d="M12 15V4M8 8l4-4 4 4"/>',
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
   sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   bell: '<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
@@ -239,6 +240,7 @@ function navItems(mod) {
     if (S.user.isAdmin) items.push(['/admin', 'sliders', 'Admin']);
   } else if (mod === 'warehouse') {
     if (S.user.houseId) items.push(['/warehouse', 'box', 'My stores', '/warehouse/store/']);
+    if (S.user.houseId || S.user.isAdmin || S.user.warehouseManager) items.push(['/warehouse/dispense', 'out', 'Dispense']);
     items.push(['/warehouse/main', 'warehouse', 'Main'], ['/warehouse/requests', 'inbox', 'Requests'], ['/warehouse/scan', 'scan', 'Scan']);
   }
   return items;
@@ -287,6 +289,7 @@ const ROUTES = [
   [/^\/$/, 'launcher'], [/^\/food$/, 'home'], [/^\/login$/, 'login'], [/^\/setup$/, 'setup'],
   [/^\/warehouse$/, 'whStores'], [/^\/warehouse\/main$/, 'whMain'], [/^\/warehouse\/store\/(\d+)$/, 'whStore'],
   [/^\/warehouse\/requests$/, 'whRequests'], [/^\/warehouse\/scan$/, 'whScan'],
+  [/^\/warehouse\/dispense(?:\/(\d+))?$/, 'whDispense'],
   [/^\/plan(?:\/(\d{4}-\d{2}-\d{2}))?$/, 'plan'], [/^\/now$/, 'now'], [/^\/orders$/, 'orders'],
   [/^\/kitchen(?:\/(\d{4}-\d{2}-\d{2}))?$/, 'kitchen'],
   [/^\/admin(?:\/(menu|sections|families|people|settings))?$/, 'admin'], [/^\/me$/, 'me'],
@@ -2012,7 +2015,8 @@ VIEWS.whStores = async (seq) => {
       <span class="mt-go">${icon('chevR')}</span></a>`;
   if (!paint(seq, `
     <div class="page-head"><div><div class="eyebrow">Warehouse · ${esc(myHouse().name)} family</div><h1>My stores</h1></div>
-      <button class="btn" data-act="new">${icon('plus')} New store</button></div>
+      <div class="row"><button class="btn secondary" data-act="new">${icon('plus')} New store</button>
+        ${o.stores.length ? `<a class="btn" href="#/warehouse/dispense">${icon('out')} Dispense</a>` : ''}</div></div>
     <div class="stack">
       ${o.pending ? `<a class="banner info" href="#/warehouse/requests" style="text-decoration:none">${icon('inbox')}<div><b>${plural(o.pending, 'request')} waiting</b> — tap to see</div></a>` : ''}
       ${o.stores.length ? `<div class="store-grid">${o.stores.map((st) => storeTile(st, `#/warehouse/store/${st.id}`)).join('')}</div>`
@@ -2090,7 +2094,8 @@ function storeView(isMain) {
           ${!isMain ? `<button class="btn sm danger-ghost" data-act="delstore">${icon('trash')}</button>` : ''}</div></div>
       ${isMain && !data.canEdit ? `<p class="muted" style="margin:-6px 0 12px">${canRequest ? 'Tap “Request” on what you need; the warehouse manager will send it to one of your stores.' : 'You can browse what is in the main warehouse.'}</p>` : ''}
       <div class="row wrap" style="margin-bottom:10px"><div class="search grow" style="flex-basis:220px">${icon('search')}<input class="input" type="search" data-in="q" placeholder="Search by name or barcode"></div>
-        ${data.canEdit ? `<button class="btn secondary" data-act="scanadd">${icon('scan')} Scan</button><button class="btn" data-act="add">${icon('plus')} Add item</button>` : ''}</div>
+        ${data.canEdit ? `<button class="btn secondary" data-act="scanadd">${icon('scan')} Scan</button><button class="btn secondary" data-act="add">${icon('plus')} Add item</button>
+          <a class="btn" href="#/warehouse/dispense/${st.id}">${icon('out')} Dispense</a>` : ''}</div>
       <div class="chips" id="wh-filters"></div>
       <div class="card" style="margin-top:6px"><div id="wh-list"></div></div>
       ${isMain ? '<div class="save-bar" id="cart-bar" hidden></div>' : ''}`)) return;
@@ -2269,6 +2274,131 @@ VIEWS.whRequests = async (seq) => {
     });
   };
   S.view = { refresh: () => VIEWS.whRequests(S.seq) };
+};
+
+
+/* Dispense: 1) pick a store  2) tap the item  3) say how many */
+VIEWS.whDispense = async (seq, storeId) => {
+  const o = await api('/warehouse/overview');
+  const stores = [...o.stores, ...(o.isManager ? [o.main] : [])];
+  const W = { store: null, items: [], item: null, qty: '1', note: '', q: '' };
+  const openStore = async (id) => {
+    const d = await api(`/warehouse/stores/${id}`);
+    W.store = d.store;
+    W.items = d.items;
+    W.item = null;
+    W.q = '';
+  };
+  if (!storeId && stores.length === 1) storeId = stores[0].id;  // only one store: no need to ask
+  if (storeId && stores.some((x) => x.id === Number(storeId))) await openStore(Number(storeId));
+  if (seq !== S.seq) return;
+
+  const qtyNum = () => Number(String(W.qty).replace(',', '.'));
+  const btnLabel = () => {
+    const n = qtyNum();
+    return n > 0 ? `${icon('out')} Dispense ${fmtQ(n)} ${esc(W.item.unit)}` : `${icon('out')} Dispense`;
+  };
+
+  function draw() {
+    let body;
+    const step = (n, text) => `<div class="step-note"><span class="step-dot">${n}</span><span>${text}</span></div>`;
+    if (!W.store) {
+      body = step(1, 'Which store are you taking from?') + (stores.length
+        ? `<div class="store-grid">${stores.map((x) => `<button class="card store-tile" data-act="store" data-id="${x.id}">
+            <div class="st-ico">${esc(x.icon)}</div><div class="grow"><h2>${esc(x.name)}</h2><div class="small muted">${plural(x.itemCount, 'item')}</div></div>
+            <span class="mt-go">${icon('chevR')}</span></button>`).join('')}</div>`
+        : `<div class="card empty"><div class="em">🗄️</div><p>You have no stores yet.</p><p style="margin-top:10px"><a class="btn" href="#/warehouse">Create a store</a></p></div>`);
+    } else if (!W.item) {
+      const list = W.items.filter((it) => !W.q || it.name.toLowerCase().includes(W.q) || (it.barcode || '').includes(W.q));
+      body = `<div class="row between wrap" style="margin-bottom:6px">${step(2, `Tap the item you're taking out of <b>${esc(W.store.icon)} ${esc(W.store.name)}</b>`)}
+          ${stores.length > 1 ? `<button class="btn sm ghost" data-act="change">Change store</button>` : ''}</div>
+        <div class="row" style="margin-bottom:10px"><div class="search grow">${icon('search')}<input class="input" type="search" data-in="dq-search" placeholder="Search" value="${esc(W.q)}"></div>
+          <button class="btn secondary" data-act="scan">${icon('scan')} Scan</button></div>
+        <div class="card">${list.length ? list.map((it) => `<button class="wh-row pick" data-act="pick" data-id="${it.id}" ${it.quantity > 0 ? '' : 'disabled'}>
+            ${itemThumb(it)}<div class="grow"><div class="pk-name">${esc(it.name)}</div>
+              <div class="row wrap" style="gap:6px;margin-top:3px">${it.low ? '<span class="pill warn">Low</span>' : ''}${expiryPill(it.expiry)}${it.quantity > 0 ? '' : '<span class="pill">Out</span>'}</div></div>
+            <div class="wh-avail"><b>${fmtQ(it.quantity)}</b> <span class="small muted">${esc(it.unit)}</span></div></button>`).join('')
+          : `<div class="empty"><div class="em">📦</div><p>${W.q ? 'Nothing matches.' : 'This store is empty.'}</p></div>`}</div>`;
+    } else {
+      const it = W.item;
+      body = `${step(3, 'How many are you taking out?')}
+        <div class="card stack dispense-card">
+          <div class="photo-pick">${itemThumb(it)}<div class="grow"><h2>${esc(it.name)}</h2>
+            <div class="small muted">${fmtQ(it.quantity)} ${esc(it.unit)} in ${esc(W.store.icon)} ${esc(W.store.name)}</div></div></div>
+          <div class="dispense-qty">
+            <button class="icon-btn big-step" data-act="dec" aria-label="Fewer">${icon('minus')}</button>
+            <div class="dq-box"><input class="input" id="dq" type="number" inputmode="decimal" step="any" min="0" max="${it.quantity}" data-in="dq" value="${esc(W.qty)}" aria-label="How many"><span>${esc(it.unit)}</span></div>
+            <button class="icon-btn big-step" data-act="inc" aria-label="More">${icon('plus')}</button></div>
+          <div class="chips" style="justify-content:center">${[1, 2, 5].filter((n) => n < it.quantity).map((n) => `<button class="chip" data-act="set" data-v="${n}">${n}</button>`).join('')}
+            <button class="chip" data-act="set" data-v="${it.quantity}">All (${fmtQ(it.quantity)})</button></div>
+          <div class="field"><label for="dn">What's it for? (optional)</label><input class="input" id="dn" maxlength="200" data-in="dn" value="${esc(W.note)}" placeholder="e.g. Friday dinner"></div>
+          <div class="err" id="d-err"></div>
+          <div class="row"><button class="btn secondary" data-act="back">Back</button>
+            <button class="btn big grow" data-act="go" id="dbtn">${btnLabel()}</button></div>
+        </div>`;
+    }
+    paint(S.seq, `<div class="page-head"><div><div class="eyebrow">Warehouse</div><h1>Dispense</h1>
+      <div class="muted">Take items out of a store — the stock goes down straight away.</div></div></div>${body}`);
+  }
+  draw();
+
+  S.actions.store = async (el) => { try { await openStore(Number(el.dataset.id)); draw(); window.scrollTo(0, 0); } catch (e) { fail(e); } };
+  S.actions.change = () => { W.store = null; W.item = null; draw(); };
+  S.inputs['dq-search'] = (el) => {
+    W.q = el.value.trim().toLowerCase();
+    const pos = el.selectionStart;
+    draw();
+    const again = $('[data-in="dq-search"]');
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  };
+  S.actions.pick = (el) => {
+    W.item = W.items.find((x) => x.id === Number(el.dataset.id));
+    W.qty = String(Math.min(1, W.item.quantity));
+    W.note = '';
+    draw();
+    window.scrollTo(0, 0);
+  };
+  S.actions.scan = async () => {
+    try {
+      const r = await scanFromCamera();
+      if (!r) return;
+      let it = W.items.find((x) => x.barcode && x.barcode === r.barcode);
+      if (!it) {
+        const other = (r.inStores || []).find((x) => stores.some((y) => y.id === x.storeId));
+        if (!other) { toast(`${r.product ? r.product.name : 'That product'} isn't in your stores.`, { error: true }); return; }
+        await openStore(other.storeId);
+        it = W.items.find((x) => x.id === other.itemId);
+        toast(`Found in ${other.storeIcon} ${other.storeName}`);
+      }
+      if (it && it.quantity > 0) { W.item = it; W.qty = String(Math.min(1, it.quantity)); W.note = ''; }
+      else if (it) toast(`${it.name} is out of stock here.`, { error: true });
+      draw();
+    } catch (e) { fail(e); }
+  };
+  const setQty = (v) => { W.qty = fmtQ(Math.max(0, Math.min(W.item.quantity, v))); draw(); };
+  S.actions.inc = () => setQty((qtyNum() || 0) + 1);
+  S.actions.dec = () => { const n = qtyNum() || 0; if (n > 1) setQty(n - 1); };
+  S.actions.set = (el) => setQty(Number(el.dataset.v));
+  S.inputs.dq = (el) => { W.qty = el.value; $('#dbtn').innerHTML = btnLabel(); };
+  S.inputs.dn = (el) => { W.note = el.value; };
+  S.actions.back = () => { W.item = null; draw(); };
+  S.actions.go = async (el) => {
+    const n = qtyNum();
+    const it = W.item;
+    if (!(n > 0)) { $('#d-err').textContent = 'Enter how many you are taking out.'; return; }
+    if (n > it.quantity + 0.0005) { $('#d-err').textContent = `Only ${fmtQ(it.quantity)} ${it.unit} left.`; return; }
+    busy(el, true, 'Dispensing…');
+    try {
+      const updated = await api(`/warehouse/items/${it.id}/dispense`, { method: 'POST', body: { quantity: n, note: W.note } });
+      Object.assign(it, updated);
+      toast(`Dispensed ${fmtQ(n)} ${it.unit} of ${it.name} — ${fmtQ(updated.quantity)} left${updated.low ? ' (running low)' : ''}`);
+      W.item = null;
+      draw();
+      window.scrollTo(0, 0);
+    } catch (e) { busy(el, false); $('#d-err').textContent = e.message; }
+  };
+  // live updates: refresh the item list, but never while someone is typing an amount
+  S.view = { refresh: async () => { if (W.store && !W.item) { try { await openStore(W.store.id); draw(); } catch (e) { /* offline */ } } } };
 };
 
 VIEWS.whScan = async (seq) => {
