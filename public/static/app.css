@@ -565,6 +565,24 @@ details.orders-by-house summary { cursor: pointer; font-weight: 600; padding: 6p
 .scan-big svg.i { width: 44px; height: 44px; color: var(--accent); stroke-width: 1.6; }
 .scan-big b { font-size: 1.05rem; }
 
+/* live barcode scanner */
+.sheet.scanner { max-width: 560px; }
+.sheet.scanner .sheet-foot { flex-wrap: wrap; justify-content: center; }
+.scan-view { position: relative; border-radius: 24px; overflow: hidden; background: #000; aspect-ratio: 3 / 4; max-height: 62vh; width: 100%; }
+@media (min-width: 700px) { .scan-view { aspect-ratio: 4 / 3; } }
+.scan-view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.scan-frame { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.scan-frame i {
+  position: relative; width: 80%; height: 34%; border-radius: 18px; border: 2px solid rgba(255, 255, 255, .92);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, .38), inset 0 0 22px rgba(255, 255, 255, .15); overflow: hidden;
+}
+.scan-frame i::after {
+  content: ""; position: absolute; left: 6%; right: 6%; height: 2px; top: 10%; border-radius: 2px;
+  background: #ff3b30; box-shadow: 0 0 10px 2px rgba(255, 59, 48, .7); animation: scanline 1.6s ease-in-out infinite alternate;
+}
+@keyframes scanline { to { top: 88%; } }
+.scan-hint { position: absolute; left: 12px; right: 12px; bottom: 14px; text-align: center; color: #fff; font-weight: 600; font-size: .92rem; text-shadow: 0 1px 4px rgba(0, 0, 0, .7); }
+
 /* login */
 .auth { min-height: calc(100vh - 80px); display: grid; place-items: center; }
 .auth-card { width: 100%; max-width: 400px; padding: 28px 24px; background: var(--glass); border-radius: 32px; box-shadow: var(--shadow-lg), var(--inner); }

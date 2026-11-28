@@ -48,9 +48,25 @@ def decode(raw):
     img = img.convert("L")
     if max(img.size) > 2400:
         img.thumbnail((2400, 2400))
-    results = zxingcpp.read_barcodes(img)
-    if not results:  # dim or low-contrast photos
-        results = zxingcpp.read_barcodes(ImageOps.autocontrast(img, cutoff=2))
+
+    def attempts():
+        yield img
+        yield ImageOps.autocontrast(img, cutoff=2)  # dim or low-contrast photos
+        # a small barcode in a big photo: look closer at the middle, enlarged
+        w, h = img.size
+        for frac in (0.6, 0.4):
+            box = (int(w * (1 - frac) / 2), int(h * (1 - frac) / 2), int(w * (1 + frac) / 2), int(h * (1 + frac) / 2))
+            crop = img.crop(box)
+            if max(crop.size) < 1600:
+                crop = crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
+            yield crop
+
+    results = []
+    for candidate in attempts():
+        results = (zxingcpp.read_barcodes(candidate, try_denoise=True)
+                   or zxingcpp.read_barcodes(candidate, binarizer=zxingcpp.Binarizer.GlobalHistogram))
+        if results:
+            break
     found = []
     for r in results:
         text = (r.text or "").strip()

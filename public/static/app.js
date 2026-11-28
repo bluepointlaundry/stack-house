@@ -1724,12 +1724,139 @@ function pickPhoto(capture = true) {
   });
 }
 
-async function scanFromCamera() {
-  const file = await pickPhoto(true);
-  if (!file) return null;
+async function scanPhotoFile(file) {
   toast('Reading the barcode…');
-  const image = await resizeImage(file, 1800);
+  const image = await resizeImage(file, 2200);
   return api('/warehouse/scan', { method: 'POST', body: { image } });
+}
+
+async function typedLookup(code) {
+  return api(`/warehouse/lookup?barcode=${encodeURIComponent(code)}`);
+}
+
+/* Live scanner: camera preview that reads the barcode by itself.
+   Uses the phone's own barcode reader when it has one (Android Chrome); otherwise sends a few
+   small frames per second to the server, which reads them. Resolves with the scan result or null. */
+function scanFromCamera() {
+  return new Promise((resolve) => {
+    let stream = null;
+    let timer = null;
+    let detector = null;
+    let busyFrame = false;
+    let finished = false;
+    let torchOn = false;
+    const finish = (result) => {
+      if (finished) return;
+      finished = true;
+      clearInterval(timer);
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      if (result && navigator.vibrate) navigator.vibrate(80);
+      sheet.close();
+      resolve(result);
+    };
+    const sheet = openSheet({
+      title: 'Scan a barcode',
+      cls: 'scanner',
+      body: `<div class="scan-view"><video id="scan-video" playsinline muted autoplay></video>
+          <div class="scan-frame"><i></i></div>
+          <div class="scan-hint" id="scan-hint">Starting the camera…</div></div>
+        <div class="row" id="scan-type" hidden><input class="input grow" id="scan-code" inputmode="numeric" placeholder="Numbers under the barcode">
+          <button class="btn" data-sact="look">Look up</button></div>`,
+      foot: `<button class="btn sm secondary" data-sact="torch" id="scan-torch" hidden>💡 Light</button>
+        <button class="btn sm secondary" data-sact="photo">${icon('camera')} Take a photo instead</button>
+        <button class="btn sm secondary" data-sact="type">Type it</button>`,
+      actions: {
+        photo: async () => {
+          const file = await pickPhoto(true);
+          if (!file) return;
+          hint('Reading the photo…');
+          try { finish(await scanPhotoFile(file)); } catch (e) { hint(e.message); }
+        },
+        type: () => { $('#scan-type', sheet.el).hidden = false; $('#scan-code', sheet.el).focus(); },
+        look: async () => {
+          const code = $('#scan-code', sheet.el).value.trim();
+          if (!code) return;
+          try { finish(await typedLookup(code)); } catch (e) { hint(e.message); }
+        },
+        torch: async () => {
+          const track = stream && stream.getVideoTracks()[0];
+          if (!track) return;
+          torchOn = !torchOn;
+          try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch (e) { torchOn = false; }
+        },
+      },
+      onClose: () => finish(null),
+    });
+    const video = $('#scan-video', sheet.el);
+    const hint = (text) => { const h = $('#scan-hint', sheet.el); if (h) h.textContent = text; };
+    const canvas = document.createElement('canvas');
+
+    const frameDataUrl = () => {
+      // the middle of the picture, where the on-screen frame is, at a size the server reads quickly
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return null;
+      const cw = Math.round(vw * 0.86);
+      const ch = Math.round(vh * 0.6);
+      const scale = Math.min(1, 1400 / cw);
+      canvas.width = Math.round(cw * scale);
+      canvas.height = Math.round(ch * scale);
+      canvas.getContext('2d').drawImage(video, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.82);
+    };
+
+    const tick = async () => {
+      if (finished || busyFrame || video.readyState < 2) return;
+      busyFrame = true;
+      try {
+        if (detector) {
+          const codes = await detector.detect(video);
+          if (codes.length) { hint('Found it — looking it up…'); finish(await typedLookup(codes[0].rawValue)); }
+        } else {
+          const image = frameDataUrl();
+          if (image) {
+            try {
+              finish(await api('/warehouse/scan', { method: 'POST', body: { image } }));
+            } catch (e) {
+              if (e.status !== 422) hint(e.message);  // 422 = no barcode in this frame yet: keep looking
+            }
+          }
+        }
+      } catch (e) { /* keep trying */ }
+      busyFrame = false;
+    };
+
+    (async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        hint('This browser can’t show a live camera. Use “Take a photo instead”.');
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+      } catch (e) {
+        hint(e && e.name === 'NotAllowedError'
+          ? 'Camera access is blocked. Allow the camera for this site in your phone settings, or use “Take a photo instead”.'
+          : 'Couldn’t open the camera. Use “Take a photo instead”.');
+        return;
+      }
+      if (finished) { stream.getTracks().forEach((t) => t.stop()); return; }
+      video.srcObject = stream;
+      try { await video.play(); } catch (e) { /* autoplay with muted+playsinline normally works */ }
+      const track = stream.getVideoTracks()[0];
+      const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+      if (caps.torch) $('#scan-torch', sheet.el).hidden = false;
+      if ('BarcodeDetector' in window) {
+        try {
+          const supported = await window.BarcodeDetector.getSupportedFormats();
+          const wanted = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf', 'qr_code'].filter((f) => supported.includes(f));
+          if (wanted.includes('ean_13')) detector = new window.BarcodeDetector({ formats: wanted });
+        } catch (e) { detector = null; }
+      }
+      hint('Point the camera at the barcode');
+      timer = setInterval(tick, detector ? 200 : 650);
+    })();
+  });
 }
 
 function productLine(p) {
@@ -2153,10 +2280,10 @@ VIEWS.whScan = async (seq) => {
     const p = result && result.product;
     paint(S.seq, `
       <div class="page-head"><div><div class="eyebrow">Warehouse</div><h1>Scan a barcode</h1>
-        <div class="muted">Take a photo of a barcode to find out what the product is — then add it to a store.</div></div></div>
+        <div class="muted">Point your camera at a barcode to find out what the product is — then add it to a store.</div></div></div>
       <div class="stack">
         <div class="card scan-card">
-          <button class="scan-big" data-act="shoot">${icon('camera')}<b>Take a photo of the barcode</b><span class="small muted">Hold the phone close, barcode flat, good light</span></button>
+          <button class="scan-big" data-act="shoot">${icon('scan')}<b>Scan with the camera</b><span class="small muted">Point it at the barcode — it reads it by itself</span></button>
           <div class="row" style="margin-top:12px"><input class="input grow" id="sc-code" inputmode="numeric" placeholder="…or type the numbers under it" value="${esc(result ? result.barcode : '')}">
             <button class="btn secondary" data-act="look">${icon('search')} Look up</button></div></div>
         ${result ? `<div class="card">
